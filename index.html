@@ -1,26 +1,34 @@
 <!doctype html>
 <html>
 <head>
-  <meta charset="utf-8" />
-  <title>Escape the Lost Island — Debug Overlay</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta charset="utf-8">
+  <title>Escape the Lost Island — Fixed Edition</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <style>
-    html,body { height:100%; margin:0; background:#7ec8ff; }
-    #game-container { width: 100%; height: 100vh; overflow:hidden; touch-action: none; }
-    body { font-family: Arial, sans-serif; -webkit-user-select:none; -ms-user-select:none; user-select:none; }
+    html, body { height:100%; margin:0; background:#7ec8ff; }
+    #game-container { width:100%; height:100vh; overflow:hidden; touch-action:none; }
+    body { font-family:Arial,sans-serif; -webkit-user-select:none; user-select:none; }
     canvas { display:block; width:100% !important; height:100% !important; }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.min.js"></script>
 </head>
 <body>
-  <div id="game-container"></div>
+<div id="game-container"></div>
 
 <script>
-/*
-Escape the Lost Island — with on-screen Debug Overlay
-Toggle: press O or tap the Debug button (top-right)
-Displays inputFlags, justPressed, keyboard events, and settings each frame
-*/
+'use strict';
+
+/* =========================================================
+   ESCAPE THE LOST ISLAND
+   Fixed version:
+   - Final Key is checked separately
+   - Cave torch/light system is reliable
+   - Falling rocks use a dynamic group
+   - Hazard damage has cooldown
+   - Puzzle UI uses screen coordinates
+   - Gate interaction has a proximity system
+   - Mobile/touch controls and debug overlay retained
+   ========================================================= */
 
 const LEVELS = [
   { id:1, name:'Forest', width:2400, height:640 },
@@ -30,354 +38,1215 @@ const LEVELS = [
   { id:5, name:'Escape', width:2000, height:640 }
 ];
 
-const defaultSettings = { soundOn:true, musicOn:false, sensitivity:1.0, forceTouch:false, leftHanded:false };
-function loadSettings(){ try { const raw = localStorage.getItem('game_settings'); if(!raw){ localStorage.setItem('game_settings', JSON.stringify(defaultSettings)); return {...defaultSettings}; } const parsed = JSON.parse(raw); return Object.assign({}, defaultSettings, parsed); } catch(e){ return {...defaultSettings}; } }
-function saveSettings(s){ localStorage.setItem('game_settings', JSON.stringify(s)); }
-let SETTINGS = loadSettings();
-
-class MusicManager { constructor(){ this.ctx=null; this.osc=null; this.gain=null; this.playing=false; } ensureCtx(){ if(!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } start(){ if(this.playing) return; this.ensureCtx(); this.osc=this.ctx.createOscillator(); this.gain=this.ctx.createGain(); this.osc.type='sine'; this.osc.frequency.value=220; this.gain.gain.value=0.02; this.osc.connect(this.gain); this.gain.connect(this.ctx.destination); this.osc.start(); this.playing=true; } stop(){ if(!this.playing) return; try{ this.osc.stop(); }catch(e){} try{ this.osc.disconnect(); this.gain.disconnect(); }catch(e){} this.osc=null; this.gain=null; this.playing=false; } toggle(on){ if(on) this.start(); else this.stop(); } }
-const MUSIC = new MusicManager();
-
-class Beeper { constructor(){ this.ctx=null; } ensureCtx(){ if(!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } play(freq=440, type='sine', duration=0.12, gain=0.18){ if(!SETTINGS.soundOn) return; this.ensureCtx(); const o=this.ctx.createOscillator(), g=this.ctx.createGain(); o.type=type; o.frequency.value=freq; g.gain.value=gain; o.connect(g); g.connect(this.ctx.destination); o.start(); o.stop(this.ctx.currentTime + duration); } chord(freqs, duration=0.18){ if(!SETTINGS.soundOn) return; this.ensureCtx(); const nodes = freqs.map(f=>{ const o=this.ctx.createOscillator(), g=this.ctx.createGain(); o.type='sine'; o.frequency.value=f; g.gain.value=0.07; o.connect(g); g.connect(this.ctx.destination); return {o,g}; }); nodes.forEach(n=>n.o.start()); setTimeout(()=> nodes.forEach(n=>{ try{ n.o.stop(); }catch(e){} }), duration*1000); } }
-const beeper = new Beeper();
-
-const config = {
-  type: Phaser.AUTO,
-  parent: 'game-container',
-  width: window.innerWidth,
-  height: window.innerHeight,
-  scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.CENTER_BOTH },
-  physics: { default: 'arcade', arcade: { gravity: { y: 900 }, debug: false } },
-  scene: []
+const defaultSettings = {
+  soundOn:true,
+  musicOn:false,
+  sensitivity:1.0,
+  forceTouch:false,
+  leftHanded:false
 };
 
-// Boot, Menu, Settings, Instructions, LevelSelect, Victory follow same structure as before
-// For brevity, reusing the working game logic from earlier and adding a debug overlay in LevelScene.
+function loadSettings(){
+  try {
+    const raw = localStorage.getItem('game_settings');
+    if(!raw){
+      localStorage.setItem('game_settings', JSON.stringify(defaultSettings));
+      return {...defaultSettings};
+    }
+    return Object.assign({}, defaultSettings, JSON.parse(raw));
+  } catch(e) {
+    return {...defaultSettings};
+  }
+}
+
+function saveSettings(s){
+  try { localStorage.setItem('game_settings', JSON.stringify(s)); } catch(e){}
+}
+
+let SETTINGS = loadSettings();
+
+class MusicManager {
+  constructor(){
+    this.ctx=null;
+    this.osc=null;
+    this.gain=null;
+    this.playing=false;
+  }
+
+  ensureCtx(){
+    if(!this.ctx){
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(AC) this.ctx = new AC();
+    }
+  }
+
+  start(){
+    if(this.playing) return;
+    this.ensureCtx();
+    if(!this.ctx) return;
+
+    try {
+      if(this.ctx.state === 'suspended') this.ctx.resume();
+      this.osc=this.ctx.createOscillator();
+      this.gain=this.ctx.createGain();
+      this.osc.type='sine';
+      this.osc.frequency.value=220;
+      this.gain.gain.value=0.02;
+      this.osc.connect(this.gain);
+      this.gain.connect(this.ctx.destination);
+      this.osc.start();
+      this.playing=true;
+    } catch(e){}
+  }
+
+  stop(){
+    if(!this.playing) return;
+    try { this.osc.stop(); } catch(e){}
+    try {
+      this.osc.disconnect();
+      this.gain.disconnect();
+    } catch(e){}
+    this.osc=null;
+    this.gain=null;
+    this.playing=false;
+  }
+
+  toggle(on){
+    if(on) this.start();
+    else this.stop();
+  }
+}
+
+const MUSIC = new MusicManager();
+
+class Beeper {
+  constructor(){ this.ctx=null; }
+
+  ensureCtx(){
+    if(!this.ctx){
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(AC) this.ctx = new AC();
+    }
+  }
+
+  play(freq=440, type='sine', duration=0.12, gain=0.18){
+    if(!SETTINGS.soundOn) return;
+    this.ensureCtx();
+    if(!this.ctx) return;
+
+    try {
+      if(this.ctx.state === 'suspended') this.ctx.resume();
+      const o=this.ctx.createOscillator();
+      const g=this.ctx.createGain();
+      o.type=type;
+      o.frequency.value=freq;
+      g.gain.value=gain;
+      o.connect(g);
+      g.connect(this.ctx.destination);
+      o.start();
+      o.stop(this.ctx.currentTime + duration);
+    } catch(e){}
+  }
+
+  chord(freqs, duration=0.18){
+    if(!SETTINGS.soundOn) return;
+    this.ensureCtx();
+    if(!this.ctx) return;
+
+    try {
+      if(this.ctx.state === 'suspended') this.ctx.resume();
+      const nodes=freqs.map(f=>{
+        const o=this.ctx.createOscillator();
+        const g=this.ctx.createGain();
+        o.type='sine';
+        o.frequency.value=f;
+        g.gain.value=0.07;
+        o.connect(g);
+        g.connect(this.ctx.destination);
+        o.start();
+        return {o,g};
+      });
+
+      setTimeout(()=>{
+        nodes.forEach(n=>{
+          try { n.o.stop(); } catch(e){}
+          try { n.o.disconnect(); n.g.disconnect(); } catch(e){}
+        });
+      }, duration*1000);
+    } catch(e){}
+  }
+}
+
+const beeper=new Beeper();
+
+const config={
+  type:Phaser.AUTO,
+  parent:'game-container',
+  width:window.innerWidth,
+  height:window.innerHeight,
+  scale:{
+    mode:Phaser.Scale.RESIZE,
+    autoCenter:Phaser.Scale.CENTER_BOTH
+  },
+  physics:{
+    default:'arcade',
+    arcade:{
+      gravity:{y:900},
+      debug:false
+    }
+  },
+  scene:[]
+};
 
 class BootScene extends Phaser.Scene {
   constructor(){ super('Boot'); }
+
   preload(){
-    this.textures.generate('player', { data: ['  BBB  ',' BBBBB ','BBBBBBB','BB8BB8B','B888888',' 8BBBB8 ','  8 8  '], pixelWidth:4 });
-    this.textures.generate('key', { data:['  Y  ',' YYY ','YYYYY',' Y Y ','  Y  '], pixelWidth:6 });
-    this.textures.generate('coin', { data:['  O  ',' OOO ','OOOOO',' OOO ','  O  '], pixelWidth:6 });
-    this.textures.generate('enemy', { data:[' RRR ','R R R','RRRRR',' R R ','  R  '], pixelWidth:6 });
-    this.textures.generate('gate', { data:['GGGGG','G   G','G   G','G   G','GGGGG'], pixelWidth:8 });
-    this.textures.generate('checkpoint', { data:['  P  ',' PPP ','PPPPP',' PPP ','  P  '], pixelWidth:6 });
-    this.textures.generate('torch', { data:['  T  ',' TTT ','TTTTT','  Y  ','  Y  '], pixelWidth:6 });
-    this.textures.generate('symbol', { data:['  S  ',' S S ','SSSSS',' S S ','  S  '], pixelWidth:6 });
-    this.textures.generate('boat', { data:['  B   ',' BBB  ','BBBBB '], pixelWidth:12 });
+    this.textures.generate('player',{
+      data:[
+        '  BBB  ',
+        ' BBBBB ',
+        'BBBBBBB',
+        'BB8BB8B',
+        'B888888',
+        ' 8BBBB8 ',
+        '  8 8  '
+      ],
+      pixelWidth:4
+    });
+
+    this.textures.generate('key',{
+      data:['  Y  ',' YYY ','YYYYY',' Y Y ','  Y  '],
+      pixelWidth:6
+    });
+
+    this.textures.generate('coin',{
+      data:['  O  ',' OOO ','OOOOO',' OOO ','  O  '],
+      pixelWidth:6
+    });
+
+    this.textures.generate('enemy',{
+      data:[' RRR ','R R R','RRRRR',' R R ','  R  '],
+      pixelWidth:6
+    });
+
+    this.textures.generate('gate',{
+      data:['GGGGG','G   G','G   G','G   G','GGGGG'],
+      pixelWidth:8
+    });
+
+    this.textures.generate('checkpoint',{
+      data:['  P  ',' PPP ','PPPPP',' PPP ','  P  '],
+      pixelWidth:6
+    });
+
+    this.textures.generate('torch',{
+      data:['  T  ',' TTT ','TTTTT','  Y  ','  Y  '],
+      pixelWidth:6
+    });
+
+    this.textures.generate('symbol',{
+      data:['  S  ',' S S ','SSSSS',' S S ','  S  '],
+      pixelWidth:6
+    });
+
+    this.textures.generate('boat',{
+      data:['  B   ',' BBB  ','BBBBB '],
+      pixelWidth:12
+    });
   }
-  create(){ this.scene.start('Menu'); }
+
+  create(){
+    this.scene.start('Menu');
+  }
 }
 
 class Menu extends Phaser.Scene {
   constructor(){ super('Menu'); }
+
   create(){
     this.cameras.main.setBackgroundColor('#7ec8ff');
-    const cx = this.scale.width/2;
-    this.add.text(cx - 220,60,'Escape the Lost Island',{fontSize:'40px', color:'#fff'});
 
-    this.add.text(cx - 40,170,'Play',{fontSize:'28px', backgroundColor:'#ffd166', padding:8})
-      .setInteractive().on('pointerdown', ()=> { beeper.play(700,'sine',0.06,0.12); this.scene.start('Level', {level:1}); });
+    const cx=this.scale.width/2;
 
-    this.add.text(cx - 64,240,'Level Select',{fontSize:'28px', backgroundColor:'#ef476f', padding:8})
-      .setInteractive().on('pointerdown', ()=> { beeper.play(780,'sine',0.06,0.12); this.scene.start('LevelSelect'); });
+    this.add.text(cx-220,60,'Escape the Lost Island',{
+      fontSize:'40px',
+      color:'#fff'
+    });
 
-    this.add.text(cx - 64,310,'Instructions',{fontSize:'28px', backgroundColor:'#06d6a0', padding:8})
-      .setInteractive().on('pointerdown', ()=> { beeper.play(820,'sine',0.06,0.12); this.scene.start('Instructions'); });
+    this.add.text(cx-40,170,'Play',{
+      fontSize:'28px',
+      backgroundColor:'#ffd166',
+      padding:8
+    }).setInteractive().on('pointerdown',()=>{
+      beeper.play(700,'sine',0.06,0.12);
+      this.scene.start('Level',{level:1});
+    });
 
-    const force = SETTINGS.forceTouch;
-    this.forceText = this.add.text(cx - 200, 380, 'Force Touch Controls: ' + (force ? 'ON' : 'OFF'), {fontSize:'20px', backgroundColor: force? '#06d6a0' : '#d3d3d3', padding:6})
-      .setInteractive().on('pointerdown', ()=> {
-        SETTINGS.forceTouch = !SETTINGS.forceTouch; saveSettings(SETTINGS);
-        const f = SETTINGS.forceTouch;
-        this.forceText.setText('Force Touch Controls: ' + (f ? 'ON' : 'OFF'));
-        this.forceText.setStyle({ backgroundColor: f? '#06d6a0' : '#d3d3d3' });
-        beeper.play(600 + (f?200:0), 'sine', 0.06, 0.12);
+    this.add.text(cx-64,240,'Level Select',{
+      fontSize:'28px',
+      backgroundColor:'#ef476f',
+      padding:8
+    }).setInteractive().on('pointerdown',()=>{
+      beeper.play(780,'sine',0.06,0.12);
+      this.scene.start('LevelSelect');
+    });
+
+    this.add.text(cx-64,310,'Instructions',{
+      fontSize:'28px',
+      backgroundColor:'#06d6a0',
+      padding:8
+    }).setInteractive().on('pointerdown',()=>{
+      beeper.play(820,'sine',0.06,0.12);
+      this.scene.start('Instructions');
+    });
+
+    const force=SETTINGS.forceTouch;
+
+    this.forceText=this.add.text(
+      cx-200,380,
+      'Force Touch Controls: '+(force?'ON':'OFF'),
+      {
+        fontSize:'20px',
+        backgroundColor:force?'#06d6a0':'#d3d3d3',
+        padding:6
+      }
+    ).setInteractive().on('pointerdown',()=>{
+      SETTINGS.forceTouch=!SETTINGS.forceTouch;
+      saveSettings(SETTINGS);
+      const f=SETTINGS.forceTouch;
+      this.forceText.setText('Force Touch Controls: '+(f?'ON':'OFF'));
+      this.forceText.setStyle({
+        backgroundColor:f?'#06d6a0':'#d3d3d3'
       });
+      beeper.play(600+(f?200:0),'sine',0.06,0.12);
+    });
 
-    this.add.text(cx - 64, 440, 'Settings',{fontSize:'22px', backgroundColor:'#ffd166', padding:8})
-      .setInteractive().on('pointerdown', ()=> { beeper.play(980,'sine',0.06,0.12); this.scene.start('Settings'); });
+    this.add.text(cx-64,440,'Settings',{
+      fontSize:'22px',
+      backgroundColor:'#ffd166',
+      padding:8
+    }).setInteractive().on('pointerdown',()=>{
+      beeper.play(980,'sine',0.06,0.12);
+      this.scene.start('Settings');
+    });
 
-    this.add.text(20, this.scale.height - 40, 'Controls: WASD/Arrows = Move, Space = Jump, E = Interact', {fontSize:'16px'}).setScrollFactor(0);
+    this.add.text(
+      20,this.scale.height-40,
+      'Controls: WASD/Arrows = Move, Space = Jump, E = Interact',
+      {fontSize:'16px'}
+    ).setScrollFactor(0);
   }
 }
 
 class SettingsScene extends Phaser.Scene {
   constructor(){ super('Settings'); }
+
   create(){
     this.cameras.main.setBackgroundColor('#f0f4c3');
-    const cx = this.scale.width/2;
-    this.add.text(cx - 120, 40, 'Settings', {fontSize:'36px'});
 
-    this.soundBtn = this.add.text(cx - 170, 120, 'Sound (SFX): ' + (SETTINGS.soundOn ? 'ON' : 'OFF'), {fontSize:'20px', backgroundColor: SETTINGS.soundOn ? '#06d6a0' : '#d3d3d3', padding:8})
-      .setInteractive().on('pointerdown', ()=> { SETTINGS.soundOn = !SETTINGS.soundOn; saveSettings(SETTINGS); this.soundBtn.setText('Sound (SFX): ' + (SETTINGS.soundOn ? 'ON' : 'OFF')); this.soundBtn.setStyle({ backgroundColor: SETTINGS.soundOn ? '#06d6a0' : '#d3d3d3' }); beeper.play(600,'sine',0.06,0.12); });
+    const cx=this.scale.width/2;
 
-    this.musicBtn = this.add.text(cx - 170, 180, 'Music: ' + (SETTINGS.musicOn ? 'ON' : 'OFF'), {fontSize:'20px', backgroundColor: SETTINGS.musicOn ? '#06d6a0' : '#d3d3d3', padding:8})
-      .setInteractive().on('pointerdown', ()=> { SETTINGS.musicOn = !SETTINGS.musicOn; saveSettings(SETTINGS); this.musicBtn.setText('Music: ' + (SETTINGS.musicOn ? 'ON' : 'OFF')); this.musicBtn.setStyle({ backgroundColor: SETTINGS.musicOn ? '#06d6a0' : '#d3d3d3' }); MUSIC.toggle(SETTINGS.musicOn); beeper.play(760,'sine',0.06,0.12); });
+    this.add.text(cx-120,40,'Settings',{fontSize:'36px'});
 
-    this.add.text(cx - 170, 248, 'Sensitivity (movement/jump):', {fontSize:'18px'});
-    this.sensVal = this.add.text(cx + 40, 276, SETTINGS.sensitivity.toFixed(1), {fontSize:'22px', backgroundColor:'#ffffff', padding:8});
-    this.add.text(cx - 60, 276, '-', {fontSize:'28px', backgroundColor:'#ef476f', padding:6}).setInteractive().on('pointerdown', ()=> this.adjustSens(-0.1));
-    this.add.text(cx + 100, 276, '+', {fontSize:'28px', backgroundColor:'#06d6a0', padding:6}).setInteractive().on('pointerdown', ()=> this.adjustSens(0.1));
+    this.soundBtn=this.add.text(
+      cx-170,120,
+      'Sound (SFX): '+(SETTINGS.soundOn?'ON':'OFF'),
+      {
+        fontSize:'20px',
+        backgroundColor:SETTINGS.soundOn?'#06d6a0':'#d3d3d3',
+        padding:8
+      }
+    ).setInteractive().on('pointerdown',()=>{
+      SETTINGS.soundOn=!SETTINGS.soundOn;
+      saveSettings(SETTINGS);
+      this.soundBtn.setText(
+        'Sound (SFX): '+(SETTINGS.soundOn?'ON':'OFF')
+      );
+      this.soundBtn.setStyle({
+        backgroundColor:SETTINGS.soundOn?'#06d6a0':'#d3d3d3'
+      });
+      beeper.play(600,'sine',0.06,0.12);
+    });
 
-    this.leftBtn = this.add.text(cx - 170, 320, 'Left-handed Layout: ' + (SETTINGS.leftHanded ? 'ON' : 'OFF'), {fontSize:'20px', backgroundColor: SETTINGS.leftHanded ? '#06d6a0' : '#d3d3d3', padding:8})
-      .setInteractive().on('pointerdown', ()=> { SETTINGS.leftHanded = !SETTINGS.leftHanded; saveSettings(SETTINGS); this.leftBtn.setText('Left-handed Layout: ' + (SETTINGS.leftHanded ? 'ON' : 'OFF')); this.leftBtn.setStyle({ backgroundColor: SETTINGS.leftHanded ? '#06d6a0' : '#d3d3d3' }); beeper.play(720,'sine',0.06,0.12); });
+    this.musicBtn=this.add.text(
+      cx-170,180,
+      'Music: '+(SETTINGS.musicOn?'ON':'OFF'),
+      {
+        fontSize:'20px',
+        backgroundColor:SETTINGS.musicOn?'#06d6a0':'#d3d3d3',
+        padding:8
+      }
+    ).setInteractive().on('pointerdown',()=>{
+      SETTINGS.musicOn=!SETTINGS.musicOn;
+      saveSettings(SETTINGS);
+      this.musicBtn.setText(
+        'Music: '+(SETTINGS.musicOn?'ON':'OFF')
+      );
+      this.musicBtn.setStyle({
+        backgroundColor:SETTINGS.musicOn?'#06d6a0':'#d3d3d3'
+      });
+      MUSIC.toggle(SETTINGS.musicOn);
+      beeper.play(760,'sine',0.06,0.12);
+    });
 
-     this.add.text(cx - 170, 380, 'Reset Level Unlocks', {fontSize:'18px', backgroundColor:'#ffd166', padding:8}).setInteractive().on('pointerdown', ()=> { localStorage.setItem('escaped_levels', JSON.stringify([1])); beeper.play(540,'sine',0.06,0.12); });
-
+    this.add.text(cx-170,248,'Sensitivity (movement/jump):',{
+      fontSize:'18px'
+    });
 
-    this.add.text(cx - 80, this.scale.height - 80, 'Back', {fontSize:'24px', backgroundColor:'#ffd166', padding:8}).setInteractive().on('pointerdown', ()=> { beeper.play(960,'sine',0.06,0.12); MUSIC.toggle(SETTINGS.musicOn); this.scene.start('Menu'); });
+    this.sensVal=this.add.text(
+      cx+40,276,
+      SETTINGS.sensitivity.toFixed(1),
+      {fontSize:'22px',backgroundColor:'#fff',padding:8}
+    );
+
+    this.add.text(cx-60,276,'-',{
+      fontSize:'28px',
+      backgroundColor:'#ef476f',
+      padding:6
+    }).setInteractive().on('pointerdown',()=>{
+      this.adjustSens(-0.1);
+    });
+
+    this.add.text(cx+100,276,'+',{
+      fontSize:'28px',
+      backgroundColor:'#06d6a0',
+      padding:6
+    }).setInteractive().on('pointerdown',()=>{
+      this.adjustSens(0.1);
+    });
+
+    this.leftBtn=this.add.text(
+      cx-170,320,
+      'Left-handed Layout: '+(SETTINGS.leftHanded?'ON':'OFF'),
+      {
+        fontSize:'20px',
+        backgroundColor:SETTINGS.leftHanded?'#06d6a0':'#d3d3d3',
+        padding:8
+      }
+    ).setInteractive().on('pointerdown',()=>{
+      SETTINGS.leftHanded=!SETTINGS.leftHanded;
+      saveSettings(SETTINGS);
+      this.leftBtn.setText(
+        'Left-handed Layout: '+(SETTINGS.leftHanded?'ON':'OFF')
+      );
+      this.leftBtn.setStyle({
+        backgroundColor:SETTINGS.leftHanded?'#06d6a0':'#d3d3d3'
+      });
+      beeper.play(720,'sine',0.06,0.12);
+    });
+
+    this.add.text(cx-170,380,'Reset Level Unlocks',{
+      fontSize:'18px',
+      backgroundColor:'#ffd166',
+      padding:8
+    }).setInteractive().on('pointerdown',()=>{
+      localStorage.setItem('escaped_levels',JSON.stringify([1]));
+      beeper.play(540,'sine',0.06,0.12);
+    });
+
+    this.add.text(cx-80,this.scale.height-80,'Back',{
+      fontSize:'24px',
+      backgroundColor:'#ffd166',
+      padding:8
+    }).setInteractive().on('pointerdown',()=>{
+      beeper.play(960,'sine',0.06,0.12);
+      MUSIC.toggle(SETTINGS.musicOn);
+      this.scene.start('Menu');
+    });
   }
-  adjustSens(delta){ SETTINGS.sensitivity = Math.min(1.6, Math.max(0.6, +(SETTINGS.sensitivity + delta).toFixed(1))); saveSettings(SETTINGS); this.sensVal.setText(SETTINGS.sensitivity.toFixed(1)); beeper.play(820,'sine',0.05,0.10); }
+
+  adjustSens(delta){
+    SETTINGS.sensitivity=Math.min(
+      1.6,
+      Math.max(0.6,+(SETTINGS.sensitivity+delta).toFixed(1))
+    );
+    saveSettings(SETTINGS);
+    this.sensVal.setText(SETTINGS.sensitivity.toFixed(1));
+    beeper.play(820,'sine',0.05,0.10);
+  }
 }
 
-class Instructions extends Phaser.Scene { constructor(){ super('Instructions'); } create(){ this.cameras.main.setBackgroundColor('#a8e6cf'); this.add.text(40,40,'Instructions',{fontSize:'34px', color:'#2d2d2d'}); const lines = ['Objective: Complete 5 levels, collect items, overcome obstacles, and escape the island.','Controls:','- Desktop: WASD / Arrow Keys = move, Space = jump, E = interact','- Mobile: On-screen D-Pad + Jump + E (shown on touch devices or small screens, or forced via Menu)','Settings: Toggle Sound, Music, Left-handed Layout, and adjust Sensitivity (movement/jump).','Use the Force Touch Controls toggle on the Menu to show touch controls on desktop.','HUD: Health (top-left), Keys/Symbols (top-center), Coins (top-right).','Good luck!']; lines.forEach((l,i)=>this.add.text(40,120+i*28,l,{fontSize:'18px'})); this.add.text(60,520,'Back',{fontSize:'24px', backgroundColor:'#ffd166', padding:8}).setInteractive().on('pointerdown', ()=> this.scene.start('Menu')); } }
+class Instructions extends Phaser.Scene {
+  constructor(){ super('Instructions'); }
 
-class LevelSelect extends Phaser.Scene { constructor(){ super('LevelSelect'); } create(){ this.cameras.main.setBackgroundColor('#cde'); this.add.text(this.scale.width/2 - 110,30,'Level Select',{fontSize:'36px'}); const unlocked = JSON.parse(localStorage.getItem('escaped_levels')||'[1]'); for(let i=1;i<=5;i++){ const x = 140 + (i-1)*150; const y = 160; this.add.rectangle(x,y,120,120, unlocked.includes(i)?0x8ac926:0x999999).setStrokeStyle(3,0x000000); this.add.text(x-30,y-10,'Level '+i,{fontSize:'18px'}); this.add.text(x-20,y+20, unlocked.includes(i)?'Play':'Locked',{fontSize:'16px', backgroundColor:unlocked.includes(i)?'#06d6a0':'#d3d3d3', padding:6}).setInteractive().on('pointerdown', ()=> { if(unlocked.includes(i)) this.scene.start('Level', {level:i}); }); } this.add.text(420,520,'Back',{fontSize:'24px', backgroundColor:'#ffd166', padding:8}).setInteractive().on('pointerdown', ()=> this.scene.start('Menu')); } }
+  create(){
+    this.cameras.main.setBackgroundColor('#a8e6cf');
 
-class Victory extends Phaser.Scene { constructor(){ super('Victory'); } init(data){ this.level = data.level || 5; } create(){ this.cameras.main.setBackgroundColor('#0b6e4f'); this.add.text(this.scale.width/2 - 220,160,'YOU ESCAPED!',{fontSize:'56px', color:'#fff'}); this.add.text(this.scale.width/2 - 350,260,'You survived the Lost Island and finally made it home!',{fontSize:'22px', color:'#fff'}); this.add.text(this.scale.width/2 - 80,360,'Play Again',{fontSize:'24px', backgroundColor:'#ffd166', padding:8}).setInteractive().on('pointerdown', ()=> { beeper.chord([800,1000,1300]); this.scene.start('Level', { level:1 }); }); this.add.text(this.scale.width/2 - 80,420,'Main Menu',{fontSize:'24px', backgroundColor:'#06d6a0', padding:8}).setInteractive().on('pointerdown', ()=> { beeper.play(880,'square',0.18,0.25); this.scene.start('Menu'); }); } }
+    this.add.text(40,40,'Instructions',{
+      fontSize:'34px',
+      color:'#2d2d2d'
+    });
 
-// ---------- Main Level Scene with Debug Overlay ----------
+    const lines=[
+      'Objective: Complete 5 levels, collect items, overcome obstacles, and escape the island.',
+      'Controls:',
+      '- Desktop: WASD / Arrow Keys = move, Space = jump, E = interact',
+      '- Mobile: On-screen D-Pad + Jump + E',
+      'Settings: Toggle Sound, Music, Left-handed Layout, and adjust Sensitivity.',
+      'Use Force Touch Controls to show touch controls on desktop.',
+      'HUD: Health, Keys/Symbols, Coins, and Torch status.',
+      'Level 4: Collect A, B, C, then enter the correct sequence B-A-C.',
+      'Level 5: Collect the Final Key before reaching the boat.',
+      'Good luck!'
+    ];
+
+    lines.forEach((l,i)=>{
+      this.add.text(40,120+i*28,l,{fontSize:'18px'});
+    });
+
+    this.add.text(60,520,'Back',{
+      fontSize:'24px',
+      backgroundColor:'#ffd166',
+      padding:8
+    }).setInteractive().on('pointerdown',()=>{
+      this.scene.start('Menu');
+    });
+  }
+}
+
+class LevelSelect extends Phaser.Scene {
+  constructor(){ super('LevelSelect'); }
+
+  create(){
+    this.cameras.main.setBackgroundColor('#cde');
+
+    this.add.text(
+      this.scale.width/2-110,30,
+      'Level Select',
+      {fontSize:'36px'}
+    );
+
+    let unlocked=[1];
+
+    try {
+      unlocked=JSON.parse(
+        localStorage.getItem('escaped_levels')||'[1]'
+      );
+    } catch(e){}
+
+    for(let i=1;i<=5;i++){
+      const x=140+(i-1)*150;
+      const y=160;
+      const open=unlocked.includes(i);
+
+      this.add.rectangle(
+        x,y,120,120,
+        open?0x8ac926:0x999999
+      ).setStrokeStyle(3,0x000000);
+
+      this.add.text(x-30,y-10,'Level '+i,{fontSize:'18px'});
+
+      this.add.text(
+        x-20,y+20,
+        open?'Play':'Locked',
+        {
+          fontSize:'16px',
+          backgroundColor:open?'#06d6a0':'#d3d3d3',
+          padding:6
+        }
+      ).setInteractive().on('pointerdown',()=>{
+        if(open){
+          this.scene.start('Level',{level:i});
+        }
+      });
+    }
+
+    this.add.text(420,520,'Back',{
+      fontSize:'24px',
+      backgroundColor:'#ffd166',
+      padding:8
+    }).setInteractive().on('pointerdown',()=>{
+      this.scene.start('Menu');
+    });
+  }
+}
+
+class Victory extends Phaser.Scene {
+  constructor(){ super('Victory'); }
+
+  init(data){
+    this.level=data.level||5;
+  }
+
+  create(){
+    this.cameras.main.setBackgroundColor('#0b6e4f');
+
+    this.add.text(
+      this.scale.width/2-220,160,
+      'YOU ESCAPED!',
+      {fontSize:'56px',color:'#fff'}
+    );
+
+    this.add.text(
+      this.scale.width/2-350,260,
+      'You survived the Lost Island and finally made it home!',
+      {fontSize:'22px',color:'#fff'}
+    );
+
+    this.add.text(
+      this.scale.width/2-80,360,
+      'Play Again',
+      {fontSize:'24px',backgroundColor:'#ffd166',padding:8}
+    ).setInteractive().on('pointerdown',()=>{
+      beeper.chord([800,1000,1300]);
+      this.scene.start('Level',{level:1});
+    });
+
+    this.add.text(
+      this.scale.width/2-80,420,
+      'Main Menu',
+      {fontSize:'24px',backgroundColor:'#06d6a0',padding:8}
+    ).setInteractive().on('pointerdown',()=>{
+      beeper.play(880,'square',0.18,0.25);
+      this.scene.start('Menu');
+    });
+  }
+}
+
 class LevelScene extends Phaser.Scene {
   constructor(){ super('Level'); }
-  init(data){ this.level = data.level || 1; }
+
+  init(data){
+    this.level=data.level||1;
+  }
+
   create(){
-    SETTINGS = loadSettings();
-    if(SETTINGS.musicOn) MUSIC.start(); else MUSIC.stop();
+    SETTINGS=loadSettings();
 
-    this.isTouchDevice = this.sys.game.device.input.touch || window.matchMedia("(pointer: coarse)").matches;
-    const forceTouch = SETTINGS.forceTouch;
-    this.showTouchControls = this.isTouchDevice || window.innerWidth < 900 || forceTouch;
+    if(SETTINGS.musicOn) MUSIC.start();
+    else MUSIC.stop();
 
-    const levelCfg = LEVELS.find(l=>l.id===this.level);
+    this.isTouchDevice=
+      this.sys.game.device.input.touch ||
+      window.matchMedia('(pointer: coarse)').matches;
+
+    this.showTouchControls=
+      this.isTouchDevice ||
+      window.innerWidth<900 ||
+      SETTINGS.forceTouch;
+
+    const levelCfg=LEVELS.find(l=>l.id===this.level);
+
     this.cameras.main.setBackgroundColor('#a5e1a6');
-    this.physics.world.setBounds(0,0,levelCfg.width, levelCfg.height);
-    this.cameras.main.setBounds(0,0,levelCfg.width, levelCfg.height);
+    this.physics.world.setBounds(
+      0,0,levelCfg.width,levelCfg.height
+    );
+    this.cameras.main.setBounds(
+      0,0,levelCfg.width,levelCfg.height
+    );
 
-    // groups and world
-    this.platforms = this.physics.add.staticGroup();
-    this.items = this.physics.add.group();
-    this.enemies = this.physics.add.group();
-    this.checkpoints = this.physics.add.staticGroup();
-    this.gates = this.physics.add.staticGroup();
-    this.symbols = this.physics.add.staticGroup();
-    this.hazards = this.physics.add.staticGroup();
-    this.torches = this.physics.add.group();
+    this.platforms=this.physics.add.staticGroup();
+    this.items=this.physics.add.group();
+    this.enemies=this.physics.add.group();
+    this.checkpoints=this.physics.add.staticGroup();
+    this.gates=this.physics.add.staticGroup();
+    this.symbols=this.physics.add.staticGroup();
 
-    const addPlatformRect = (x,y,w,h,color=0x654321) => {
-      const g = this.add.rectangle(x + w/2, y + h/2, w, h, color).setOrigin(0.5);
-      this.physics.add.existing(g, true);
+    // Static hazards and dynamic falling rocks are separated.
+    this.hazards=this.physics.add.staticGroup();
+    this.fallingRocks=this.physics.add.group();
+
+    this.torches=this.physics.add.group();
+
+    const addPlatformRect=(x,y,w,h,color=0x654321)=>{
+      const g=this.add.rectangle(
+        x+w/2,y+h/2,w,h,color
+      ).setOrigin(0.5);
+
+      this.physics.add.existing(g,true);
       this.platforms.add(g);
       return g;
     };
 
-    addPlatformRect(levelCfg.width/2, 600, levelCfg.width, 80, 0x4c8c2a);
-    this.createLevelContent(this.level, addPlatformRect);
+    addPlatformRect(
+      0,600,levelCfg.width,80,0x4c8c2a
+    );
 
-    // player
-    this.player = this.physics.add.sprite(120, 460, 'player').setScale(1.1);
-    this.player.setCollideWorldBounds(true).setBounce(0.05);
-    this.player.maxHealth = 100; this.player.health = this.player.maxHealth;
-    this.player.coins = 0; this.player.keys = 0; this.player.symbolsFound = []; this.player.hasTorch = false;
-    this.player.lastCheckpoint = {x:120,y:460};
+    this.createLevelContent(this.level,addPlatformRect);
+
+    // Player
+    this.player=this.physics.add.sprite(
+      120,460,'player'
+    ).setScale(1.1);
+
+    this.player.setCollideWorldBounds(true)
+      .setBounce(0.05);
+
+    this.player.maxHealth=100;
+    this.player.health=100;
+    this.player.coins=0;
+    this.player.keys=0;
+    this.player.symbolsFound=[];
+    this.player.hasTorch=false;
+    this.player.hasFinalKey=false;
+    this.player.lastCheckpoint={x:120,y:460};
+    this.player.lastHitTime=0;
+    this.player.lastHazardHit=0;
+
     this.player.setSize(26,48).setOffset(12,8);
 
-    this.cameras.main.startFollow(this.player, true, 0.08, 0.08);
+    this.cameras.main.startFollow(
+      this.player,true,0.08,0.08
+    );
 
-    // collisions & overlaps
-    this.physics.add.collider(this.player, this.platforms);
-    this.physics.add.collider(this.enemies, this.platforms);
-    this.physics.add.collider(this.items, this.platforms);
-    this.physics.add.collider(this.torches, this.platforms);
-    this.physics.add.collider(this.player, this.hazards, ()=> { this.playerTakeDamage(20); }, null, this);
+    // Collisions
+    this.physics.add.collider(this.player,this.platforms);
+    this.physics.add.collider(this.enemies,this.platforms);
+    this.physics.add.collider(this.items,this.platforms);
+    this.physics.add.collider(this.torches,this.platforms);
+    this.physics.add.collider(this.fallingRocks,this.platforms);
 
-    this.physics.add.overlap(this.player, this.items, this.collectItem, null, this);
-    this.physics.add.overlap(this.player, this.enemies, this.enemyHitPlayer, null, this);
-    this.physics.add.overlap(this.player, this.checkpoints, this.reachCheckpoint, null, this);
-    this.physics.add.overlap(this.player, this.gates, this.tryOpenGate, null, this);
-    this.physics.add.overlap(this.player, this.torches, this.collectTorch, null, this);
-    this.physics.add.overlap(this.player, this.symbols, this.collectSymbol, null, this);
+    this.physics.add.collider(
+      this.player,
+      this.hazards,
+      ()=>this.damagePlayer(20),
+      null,
+      this
+    );
 
-    // HUD + input
+    this.physics.add.collider(
+      this.player,
+      this.fallingRocks,
+      ()=>this.damagePlayer(20),
+      null,
+      this
+    );
+
+    // Overlaps
+    this.physics.add.overlap(
+      this.player,this.items,
+      this.collectItem,null,this
+    );
+
+    this.physics.add.overlap(
+      this.player,this.enemies,
+      this.enemyHitPlayer,null,this
+    );
+
+    this.physics.add.overlap(
+      this.player,this.checkpoints,
+      this.reachCheckpoint,null,this
+    );
+
+    this.physics.add.overlap(
+      this.player,this.torches,
+      this.collectTorch,null,this
+    );
+
+    this.physics.add.overlap(
+      this.player,this.symbols,
+      this.collectSymbol,null,this
+    );
+
+    // Input
+    this.createInput();
+
+    // HUD
     this.createHUD();
-    this.cursors = this.input.keyboard.createCursorKeys();
-    this.keyW = this.input.keyboard.addKey('W'); this.keyA = this.input.keyboard.addKey('A'); this.keyS = this.input.keyboard.addKey('S'); this.keyD = this.input.keyboard.addKey('D'); this.keyE = this.input.keyboard.addKey('E'); this.keySpace = this.input.keyboard.addKey('SPACE');
 
-    if(this.level === 2){
-      this.darkOverlay = this.add.graphics({ fillStyle: { color: 0x000000, alpha: 0.92 } });
-      this.darkOverlay.fillRect(0,0, levelCfg.width, levelCfg.height);
-      this.lightRadius = 140;
+    // Cave overlay
+    if(this.level===2){
+      this.createCaveOverlay();
     }
 
-    beeper.play(720,'sine',0.06,0.08);
-    if(!localStorage.getItem('escaped_levels')) localStorage.setItem('escaped_levels', JSON.stringify([1]));
+    // Touch controls
+    this.inputFlags={
+      left:false,right:false,up:false,down:false,
+      jump:false,interact:false
+    };
 
-    // INPUT handling: flags & edge detection
-    this.inputFlags = { left:false, right:false, up:false, down:false, jump:false, interact:false };
-    this.prevInputFlags = Object.assign({}, this.inputFlags);
-    this.justPressed = { left:false, right:false, up:false, down:false, jump:false, interact:false };
+    this.prevInputFlags=Object.assign({},this.inputFlags);
+    this.justPressed=Object.assign({},this.inputFlags);
 
-    this.touchButtons = [];
-    if(this.showTouchControls) this.createTouchControls();
+    this.touchButtons=[];
+
+    if(this.showTouchControls){
+      this.createTouchControls();
+    }
 
     this.createFullscreenButton();
 
-    // Debug overlay controls
-    this.debugVisible = false;
-    // debug text (fixed on screen)
-    this.debugText = this.add.text(10, 90, '', { fontSize:'14px', color:'#000', backgroundColor:'rgba(255,255,255,0.8)', padding:6 }).setScrollFactor(0).setDepth(999).setVisible(false);
-    // on-screen Debug button at top-right
-    this.debugBtn = this.add.rectangle(this.scale.width - 48, 18, 80, 28, 0x000000, 0.35).setOrigin(1,0).setScrollFactor(0).setInteractive();
-    this.debugBtnTxt = this.add.text(this.scale.width - 140, 22, 'Debug: OFF', {fontSize:'14px', color:'#fff'}).setScrollFactor(0);
-    this.debugBtn.on('pointerdown', ()=> this.toggleDebug());
-    // keyboard toggle: O
-    this.keyO = this.input.keyboard.addKey('O');
+    // Debug
+    this.debugVisible=false;
 
-    this.scale.on('resize', this.onResize, this);
-    this.onResize({ width: this.scale.width, height: this.scale.height });
+    this.debugText=this.add.text(
+      10,90,'',
+      {
+        fontSize:'14px',
+        color:'#000',
+        backgroundColor:'rgba(255,255,255,0.8)',
+        padding:6
+      }
+    ).setScrollFactor(0).setDepth(999).setVisible(false);
 
-    this.baseSpeed = 220; this.baseJump = 420;
+    this.debugBtn=this.add.rectangle(
+      this.scale.width-48,18,80,28,
+      0x000000,0.35
+    ).setOrigin(1,0)
+     .setScrollFactor(0)
+     .setInteractive();
+
+    this.debugBtnTxt=this.add.text(
+      this.scale.width-140,22,
+      'Debug: OFF',
+      {fontSize:'14px',color:'#fff'}
+    ).setScrollFactor(0);
+
+    this.debugBtn.on('pointerdown',()=>{
+      this.toggleDebug();
+    });
+
+    this.keyO=this.input.keyboard.addKey('O');
+
+    this.scale.on('resize',this.onResize,this);
+    this.onResize({
+      width:this.scale.width,
+      height:this.scale.height
+    });
+
+    this.baseSpeed=220;
+    this.baseJump=420;
+
+    this.updateHUD();
+    beeper.play(720,'sine',0.06,0.08);
+
+    if(!localStorage.getItem('escaped_levels')){
+      localStorage.setItem(
+        'escaped_levels',
+        JSON.stringify([1])
+      );
+    }
   }
 
-  toggleDebug(){
-    this.debugVisible = !this.debugVisible;
-    this.debugText.setVisible(this.debugVisible);
-    this.debugBtnTxt.setText('Debug: ' + (this.debugVisible ? 'ON' : 'OFF'));
-    beeper.play(this.debugVisible ? 1000 : 500, 'sine', 0.06, 0.08);
+  createInput(){
+    this.cursors=this.input.keyboard.createCursorKeys();
+
+    this.keyW=this.input.keyboard.addKey('W');
+    this.keyA=this.input.keyboard.addKey('A');
+    this.keyS=this.input.keyboard.addKey('S');
+    this.keyD=this.input.keyboard.addKey('D');
+    this.keyE=this.input.keyboard.addKey('E');
+    this.keySpace=this.input.keyboard.addKey('SPACE');
   }
 
   createHUD(){
-    this.healthBg = this.add.rectangle(12,12, 220,28, 0x222222).setOrigin(0).setScrollFactor(0);
-    this.healthBar = this.add.rectangle(16,16, 212,20, 0xff3b3b).setOrigin(0).setScrollFactor(0);
-    this.healthText = this.add.text(18,16,'Health',{fontSize:'14px'}).setScrollFactor(0);
-    this.coinsText = this.add.text(this.scale.width - 140, 14, 'Coins: 0', {fontSize:'18px'}).setScrollFactor(0);
-    this.keysText = this.add.text(this.scale.width/2 - 60, 14, 'Keys: 0', {fontSize:'18px'}).setScrollFactor(0);
-    this.symbolsText = this.add.text(this.scale.width/2 + 20, 14, 'Symbols: 0', {fontSize:'18px'}).setScrollFactor(0);
-    this.levelText = this.add.text(16,44, 'Level '+this.level+' - '+LEVELS[this.level-1].name, {fontSize:'16px'}).setScrollFactor(0);
-    this.torchText = this.add.text(this.scale.width - 260, 14, '', {fontSize:'18px'}).setScrollFactor(0);
+    this.healthBg=this.add.rectangle(
+      12,12,220,28,0x222222
+    ).setOrigin(0).setScrollFactor(0);
+
+    this.healthBar=this.add.rectangle(
+      16,16,212,20,0xff3b3b
+    ).setOrigin(0).setScrollFactor(0);
+
+    this.healthText=this.add.text(
+      18,16,'Health',{fontSize:'14px'}
+    ).setScrollFactor(0);
+
+    this.coinsText=this.add.text(
+      this.scale.width-140,14,
+      'Coins: 0',{fontSize:'18px'}
+    ).setScrollFactor(0);
+
+    this.keysText=this.add.text(
+      this.scale.width/2-60,14,
+      'Keys: 0',{fontSize:'18px'}
+    ).setScrollFactor(0);
+
+    this.symbolsText=this.add.text(
+      this.scale.width/2+20,14,
+      'Symbols: 0',{fontSize:'18px'}
+    ).setScrollFactor(0);
+
+    this.levelText=this.add.text(
+      16,44,
+      'Level '+this.level+' - '+LEVELS[this.level-1].name,
+      {fontSize:'16px'}
+    ).setScrollFactor(0);
+
+    this.torchText=this.add.text(
+      this.scale.width-260,14,'',
+      {fontSize:'18px'}
+    ).setScrollFactor(0);
+
+    this.finalKeyText=this.add.text(
+      this.scale.width-260,42,'',
+      {fontSize:'16px'}
+    ).setScrollFactor(0);
+  }
+
+  createCaveOverlay(){
+    /*
+      Instead of drawing a transparent circle over black,
+      use a screen-sized dark overlay and hide it once
+      the torch is collected. This is reliable on all
+      Phaser 3.55.2 canvas renderers.
+    */
+    this.darkOverlay=this.add.rectangle(
+      0,0,
+      this.scale.width,
+      this.scale.height,
+      0x000000,
+      0.88
+    ).setOrigin(0)
+     .setScrollFactor(0)
+     .setDepth(500);
+
+    this.lightText=this.add.text(
+      this.scale.width/2-120,
+      this.scale.height/2-40,
+      'Find the torch!',
+      {
+        fontSize:'24px',
+        color:'#fff',
+        backgroundColor:'#000',
+        padding:8
+      }
+    ).setScrollFactor(0).setDepth(501);
+
+    this.updateCaveOverlay();
+  }
+
+  updateCaveOverlay(){
+    if(this.level!==2 || !this.darkOverlay) return;
+
+    const lit=this.player && this.player.hasTorch;
+
+    this.darkOverlay.setVisible(!lit);
+
+    if(this.lightText){
+      this.lightText.setVisible(!lit);
+    }
   }
 
   createTouchControls(){
-    SETTINGS = loadSettings();
-    const leftHanded = SETTINGS.leftHanded;
-    const sw = this.scale.width, sh = this.scale.height;
-    const isMobile = this.isTouchDevice || sw < 700;
-    const padSize = isMobile ? 56 : 44;
-    const padAlpha = isMobile ? 0.55 : 0.42;
-    const textSize = isMobile ? '30px' : '24px';
-    const padX = leftHanded ? Math.max(90, Math.round(sw * 0.92)) : Math.max(90, Math.round(sw * 0.08));
-    const padY = sh - Math.max(110, Math.round(sh * 0.12));
-    const actionX = leftHanded ? Math.max(120, Math.round(sw * 0.12)) : sw - Math.max(120, Math.round(sw * 0.12));
-    const actionY = padY;
-    const jumpRadius = isMobile ? 46 : 38;
-    const interactRadius = isMobile ? 40 : 32;
+    SETTINGS=loadSettings();
 
-    const leftBtn = this.add.circle(padX - padSize, padY, padSize - 16, 0x000000, padAlpha).setScrollFactor(0).setInteractive();
-    const rightBtn = this.add.circle(padX + padSize, padY, padSize - 16, 0x000000, padAlpha).setScrollFactor(0).setInteractive();
-    const upBtn = this.add.circle(padX, padY - padSize, padSize - 16, 0x000000, padAlpha).setScrollFactor(0).setInteractive();
-    const downBtn = this.add.circle(padX, padY + padSize, padSize - 16, 0x000000, padAlpha).setScrollFactor(0).setInteractive();
-    const leftTxt = this.add.text(leftBtn.x - 12, leftBtn.y - 18, '◀', {fontSize:textSize, color:'#fff'}).setScrollFactor(0);
-    const rightTxt = this.add.text(rightBtn.x - 12, rightBtn.y - 18, '▶', {fontSize:textSize, color:'#fff'}).setScrollFactor(0);
-    const upTxt = this.add.text(upBtn.x - 12, upBtn.y - 20, '▲', {fontSize:textSize, color:'#fff'}).setScrollFactor(0);
-    const downTxt = this.add.text(downBtn.x - 12, downBtn.y - 18, '▼', {fontSize:textSize, color:'#fff'}).setScrollFactor(0);
+    const leftHanded=SETTINGS.leftHanded;
+    const sw=this.scale.width;
+    const sh=this.scale.height;
 
-    const jumpBtn = this.add.circle(actionX + 36, actionY - 12, jumpRadius, 0x1b8ea0, padAlpha).setScrollFactor(0).setInteractive();
-    const interactBtn = this.add.circle(actionX - 48, actionY + 24, interactRadius, 0xef476f, padAlpha).setScrollFactor(0).setInteractive();
-    const jumpTxt = this.add.text(jumpBtn.x - (isMobile?30:24), jumpBtn.y - (isMobile?18:14), 'Jump', {fontSize:isMobile?'16px':'14px', color:'#fff'}).setScrollFactor(0);
-    const interactTxt = this.add.text(interactBtn.x - 12, interactBtn.y - 16, 'E', {fontSize:isMobile?'24px':'20px', color:'#fff'}).setScrollFactor(0);
+    const isMobile=this.isTouchDevice || sw<700;
+    const padSize=isMobile?56:44;
+    const padAlpha=isMobile?0.55:0.42;
+    const textSize=isMobile?'30px':'24px';
 
-    const wireBtn = (btn, flagName) => {
-      btn.on('pointerdown', ()=>{ this.inputFlags[flagName] = true; this.input.topOnly = false; });
-      btn.on('pointerup', ()=>{ this.inputFlags[flagName] = false; });
-      btn.on('pointerout', ()=>{ this.inputFlags[flagName] = false; });
+    const padX=leftHanded
+      ? Math.max(90,Math.round(sw*0.92))
+      : Math.max(90,Math.round(sw*0.08));
+
+    const padY=sh-Math.max(
+      110,Math.round(sh*0.12)
+    );
+
+    const actionX=leftHanded
+      ? Math.max(120,Math.round(sw*0.12))
+      : sw-Math.max(120,Math.round(sw*0.12));
+
+    const actionY=padY;
+
+    const jumpRadius=isMobile?46:38;
+    const interactRadius=isMobile?40:32;
+
+    const leftBtn=this.add.circle(
+      padX-padSize,padY,
+      padSize-16,0x000000,padAlpha
+    ).setScrollFactor(0).setInteractive();
+
+    const rightBtn=this.add.circle(
+      padX+padSize,padY,
+      padSize-16,0x000000,padAlpha
+    ).setScrollFactor(0).setInteractive();
+
+    const upBtn=this.add.circle(
+      padX,padY-padSize,
+      padSize-16,0x000000,padAlpha
+    ).setScrollFactor(0).setInteractive();
+
+    const downBtn=this.add.circle(
+      padX,padY+padSize,
+      padSize-16,0x000000,padAlpha
+    ).setScrollFactor(0).setInteractive();
+
+    const leftTxt=this.add.text(
+      leftBtn.x-12,leftBtn.y-18,'◀',
+      {fontSize:textSize,color:'#fff'}
+    ).setScrollFactor(0);
+
+    const rightTxt=this.add.text(
+      rightBtn.x-12,rightBtn.y-18,'▶',
+      {fontSize:textSize,color:'#fff'}
+    ).setScrollFactor(0);
+
+    const upTxt=this.add.text(
+      upBtn.x-12,upBtn.y-20,'▲',
+      {fontSize:textSize,color:'#fff'}
+    ).setScrollFactor(0);
+
+    const downTxt=this.add.text(
+      downBtn.x-12,downBtn.y-18,'▼',
+      {fontSize:textSize,color:'#fff'}
+    ).setScrollFactor(0);
+
+    const jumpBtn=this.add.circle(
+      actionX+36,actionY-12,
+      jumpRadius,0x1b8ea0,padAlpha
+    ).setScrollFactor(0).setInteractive();
+
+    const interactBtn=this.add.circle(
+      actionX-48,actionY+24,
+      interactRadius,0xef476f,padAlpha
+    ).setScrollFactor(0).setInteractive();
+
+    const jumpTxt=this.add.text(
+      jumpBtn.x-(isMobile?30:24),
+      jumpBtn.y-(isMobile?18:14),
+      'Jump',
+      {
+        fontSize:isMobile?'16px':'14px',
+        color:'#fff'
+      }
+    ).setScrollFactor(0);
+
+    const interactTxt=this.add.text(
+      interactBtn.x-12,
+      interactBtn.y-16,
+      'E',
+      {
+        fontSize:isMobile?'24px':'20px',
+        color:'#fff'
+      }
+    ).setScrollFactor(0);
+
+    const wireBtn=(btn,flagName)=>{
+      btn.on('pointerdown',()=>{
+        this.inputFlags[flagName]=true;
+      });
+
+      btn.on('pointerup',()=>{
+        this.inputFlags[flagName]=false;
+      });
+
+      btn.on('pointerout',()=>{
+        this.inputFlags[flagName]=false;
+      });
+
+      btn.on('pointerupoutside',()=>{
+        this.inputFlags[flagName]=false;
+      });
     };
-    wireBtn(leftBtn, 'left'); wireBtn(rightBtn, 'right'); wireBtn(upBtn, 'up'); wireBtn(downBtn, 'down'); wireBtn(jumpBtn, 'jump'); wireBtn(interactBtn, 'interact');
 
-    this.touchButtons.push(...[leftBtn, rightBtn, upBtn, downBtn, leftTxt, rightTxt, upTxt, downTxt, jumpBtn, interactBtn, jumpTxt, interactTxt]);
+    wireBtn(leftBtn,'left');
+    wireBtn(rightBtn,'right');
+    wireBtn(upBtn,'up');
+    wireBtn(downBtn,'down');
+    wireBtn(jumpBtn,'jump');
+    wireBtn(interactBtn,'interact');
 
-    this.input.on('pointerup', ()=> { this.inputFlags.left = this.inputFlags.right = this.inputFlags.up = this.inputFlags.down = this.inputFlags.jump = this.inputFlags.interact = false; });
+    this.touchButtons.push(
+      leftBtn,rightBtn,upBtn,downBtn,
+      leftTxt,rightTxt,upTxt,downTxt,
+      jumpBtn,interactBtn,jumpTxt,interactTxt
+    );
+
+    this.input.on('pointerup',()=>{
+      if(!this.inputFlags) return;
+
+      this.inputFlags.left=false;
+      this.inputFlags.right=false;
+      this.inputFlags.up=false;
+      this.inputFlags.down=false;
+      this.inputFlags.jump=false;
+      this.inputFlags.interact=false;
+    });
   }
 
   createFullscreenButton(){
-    const btnSize = 36;
-    this.fullscreenBtn = this.add.rectangle(this.scale.width - 16 - btnSize/2, 16 + btnSize/2, btnSize, btnSize, 0x000000, 0.35).setOrigin(0.5).setScrollFactor(0).setInteractive();
-    this.fullscreenIcon = this.add.text(this.fullscreenBtn.x - 10, this.fullscreenBtn.y - 8, '⛶', {fontSize:'16px', color:'#fff'}).setScrollFactor(0);
-    this.fullscreenBtn.on('pointerdown', async ()=> {
-      if (!document.fullscreenElement) {
-        const parent = this.game.canvas.parentElement || document.documentElement;
-        try { await parent.requestFullscreen(); } catch(e) {}
-      } else {
-        try { await document.exitFullscreen(); } catch(e) {}
-      }
+    const btnSize=36;
+
+    this.fullscreenBtn=this.add.rectangle(
+      this.scale.width-16-btnSize/2,
+      16+btnSize/2,
+      btnSize,btnSize,
+      0x000000,0.35
+    ).setOrigin(0.5)
+     .setScrollFactor(0)
+     .setInteractive();
+
+    this.fullscreenIcon=this.add.text(
+      this.fullscreenBtn.x-10,
+      this.fullscreenBtn.y-8,
+      '⛶',
+      {fontSize:'16px',color:'#fff'}
+    ).setScrollFactor(0);
+
+    this.fullscreenBtn.on('pointerdown',async()=>{
+      try {
+        if(!document.fullscreenElement){
+          const parent=this.game.canvas.parentElement ||
+            document.documentElement;
+
+          if(parent.requestFullscreen){
+            await parent.requestFullscreen();
+          }
+        } else if(document.exitFullscreen){
+          await document.exitFullscreen();
+        }
+      } catch(e){}
     });
-    this.touchButtons.push(this.fullscreenBtn, this.fullscreenIcon);
+
+    this.touchButtons.push(
+      this.fullscreenBtn,
+      this.fullscreenIcon
+    );
   }
 
   onResize(gameSize){
-    const width = gameSize.width || this.scale.width;
-    const height = gameSize.height || this.scale.height;
-    if(this.coinsText) { this.coinsText.setPosition(width - 140, 14); }
-    if(this.keysText) { this.keysText.setPosition(width/2 - 60, 14); }
-    if(this.symbolsText) { this.symbolsText.setPosition(width/2 + 20, 14); }
-    if(this.torchText) { this.torchText.setPosition(width - 260, 14); }
-    if(this.levelText) { this.levelText.setPosition(16, 44); }
-    if(this.healthBg) { this.healthBg.setPosition(12,12); this.healthBar.setPosition(16,16); this.healthText.setPosition(18,16); }
+    const width=gameSize.width||this.scale.width;
+    const height=gameSize.height||this.scale.height;
+
+    if(this.coinsText)
+      this.coinsText.setPosition(width-140,14);
+
+    if(this.keysText)
+      this.keysText.setPosition(width/2-60,14);
+
+    if(this.symbolsText)
+      this.symbolsText.setPosition(width/2+20,14);
+
+    if(this.torchText)
+      this.torchText.setPosition(width-260,14);
+
+    if(this.finalKeyText)
+      this.finalKeyText.setPosition(width-260,42);
+
+    if(this.levelText)
+      this.levelText.setPosition(16,44);
+
+    if(this.healthBg)
+      this.healthBg.setPosition(12,12);
+
+    if(this.healthBar)
+      this.healthBar.setPosition(16,16);
+
+    if(this.healthText)
+      this.healthText.setPosition(18,16);
 
     if(this.debugBtn){
-      this.debugBtn.setPosition(width - 48, 18);
-      this.debugBtnTxt.setPosition(width - 140, 22);
+      this.debugBtn.setPosition(width-48,18);
+      this.debugBtnTxt.setPosition(width-140,22);
     }
 
+    if(this.darkOverlay){
+      this.darkOverlay.setSize(width,height);
+    }
+
+    if(this.lightText){
+      this.lightText.setPosition(
+        width/2-120,height/2-40
+      );
+    }
+
+    // Do not recreate touch controls on every resize
+    // unless the existing controls are actually present.
     if(this.touchButtons && this.touchButtons.length){
-      this.touchButtons.forEach(obj=>{ try{ obj.destroy(); } catch(e){} });
-      this.touchButtons = [];
-      SETTINGS = loadSettings();
-      this.isTouchDevice = this.sys.game.device.input.touch || window.matchMedia("(pointer: coarse)").matches;
-      this.showTouchControls = this.isTouchDevice || width < 900 || SETTINGS.forceTouch;
-      if(this.showTouchControls) this.createTouchControls();
+      this.touchButtons.forEach(obj=>{
+        try { obj.destroy(); } catch(e){}
+      });
+
+      this.touchButtons=[];
+
+      SETTINGS=loadSettings();
+
+      this.isTouchDevice=
+        this.sys.game.device.input.touch ||
+        window.matchMedia('(pointer: coarse)').matches;
+
+      this.showTouchControls=
+        this.isTouchDevice ||
+        width<900 ||
+        SETTINGS.forceTouch;
+
+      if(this.showTouchControls){
+        this.createTouchControls();
+      }
+
+      this.createFullscreenButton();
     }
   }
 
-  // (Level content functions: spawnItem, spawnEnemy, addGate, etc.)
-  // For brevity these are the same as previous working version:
-  createLevelContent(level, addPlatformRect){
+  createLevelContent(level,addPlatformRect){
     if(level===1){
       addPlatformRect(400,500,300,24);
       addPlatformRect(800,420,200,24);
       addPlatformRect(1200,480,220,24);
       addPlatformRect(1600,420,300,24);
       addPlatformRect(2000,520,300,24);
+
       this.spawnItem(760,380,'key','key1');
       this.spawnItem(1220,440,'key','key2');
       this.spawnItem(1640,380,'key','key3');
+
       this.addHazard(520,580,40,40);
       this.addHazard(1400,580,40,40);
+
       this.addCheckpoint(1000,540);
       this.addGate(2200,520,'forestGate');
-      this.gateRequiresKeys = 3;
+
+      this.gateRequiresKeys=3;
     }
+
     if(level===2){
       this.cameras.main.setBackgroundColor('#2b2b2b');
+
       addPlatformRect(340,500,300,24,0x4f4f4f);
       addPlatformRect(720,440,220,24,0x4f4f4f);
       addPlatformRect(1080,520,260,24,0x4f4f4f);
       addPlatformRect(1480,460,300,24,0x4f4f4f);
       addPlatformRect(1840,520,240,24,0x4f4f4f);
+
       this.spawnTorch(760,400);
-      this.spawnEnemy(920,380, 'patrol', {left:800,right:1100});
-      this.spawnEnemy(1560,420, 'patrol', {left:1400,right:1720});
-      this.time.addEvent({ delay:1800, loop:true, callback:()=> {
-        const x = Phaser.Math.Between(400,1800);
-        const rock = this.physics.add.sprite(x, -40, 'enemy').setScale(0.8);
-        rock.body.setAllowGravity(true); rock.setVelocityY(200); rock.setImmovable(true);
-        this.hazards.add(rock);
-        this.time.addEvent({delay:4000, callback:()=>rock.destroy()});
-      }});
+
+      this.spawnEnemy(
+        920,380,'patrol',
+        {left:800,right:1100}
+      );
+
+      this.spawnEnemy(
+        1560,420,'patrol',
+        {left:1400,right:1720}
+      );
+
+      this.time.addEvent({
+        delay:1800,
+        loop:true,
+        callback:()=>{
+          const x=Phaser.Math.Between(400,1800);
+
+          const rock=this.physics.add.sprite(
+            x,-40,'enemy'
+          ).setScale(0.8);
+
+          rock.setVelocityY(200);
+          rock.setImmovable(true);
+          rock.body.setAllowGravity(true);
+
+          this.fallingRocks.add(rock);
+
+          this.time.addEvent({
+            delay:4000,
+            callback:()=>{
+              if(rock && rock.active) rock.destroy();
+            }
+          });
+        }
+      });
+
       this.addCheckpoint(1300,540);
       this.addGate(1960,480,'caveGate');
-      this.gateRequiresTorch = true;
+      this.gateRequiresTorch=true;
     }
+
     if(level===3){
       addPlatformRect(400,520,200,24,0x2b7a78);
       addPlatformRect(640,420,160,24,0x2b7a78);
@@ -386,9 +1255,17 @@ class LevelScene extends Phaser.Scene {
       addPlatformRect(1360,520,200,24,0x2b7a78);
       addPlatformRect(1600,340,180,24,0x2b7a78);
       addPlatformRect(1880,500,240,24,0x2b7a78);
-      for(let i=0;i<12;i++){ const x = 420 + i*140; const y = Phaser.Math.Between(240,500); this.spawnItem(x,y,'coin'); }
-      this.addCheckpoint(1000,540); this.addGate(2160,520,'riverGate');
+
+      for(let i=0;i<12;i++){
+        const x=420+i*140;
+        const y=Phaser.Math.Between(240,500);
+        this.spawnItem(x,y,'coin');
+      }
+
+      this.addCheckpoint(1000,540);
+      this.addGate(2160,520,'riverGate');
     }
+
     if(level===4){
       addPlatformRect(360,520,200,24,0x8b6c42);
       addPlatformRect(640,460,220,24,0x8b6c42);
@@ -396,151 +1273,928 @@ class LevelScene extends Phaser.Scene {
       addPlatformRect(1320,480,220,24,0x8b6c42);
       addPlatformRect(1680,420,260,24,0x8b6c42);
       addPlatformRect(2040,520,300,24,0x8b6c42);
-      this.spawnSymbol(700,420,'A'); this.spawnSymbol(1160,380,'B'); this.spawnSymbol(1700,380,'C');
-      this.puzzleSequence = ['B','A','C']; this.playerAttempt = []; this.addCheckpoint(1200,540);
-      this.addGate(2200,520,'ruinsGate'); this.gateRequiresPuzzle = true;
+
+      this.spawnSymbol(700,420,'A');
+      this.spawnSymbol(1160,380,'B');
+      this.spawnSymbol(1700,380,'C');
+
+      this.puzzleSequence=['B','A','C'];
+      this.playerAttempt=[];
+
+      this.addCheckpoint(1200,540);
+      this.addGate(2200,520,'ruinsGate');
+
+      this.gateRequiresPuzzle=true;
     }
+
     if(level===5){
       addPlatformRect(400,520,300,24,0xf5d28a);
       addPlatformRect(800,480,360,24,0xf5d28a);
       addPlatformRect(1240,520,300,24,0xf5d28a);
       addPlatformRect(1640,460,300,24,0xf5d28a);
+
       this.spawnItem(880,440,'key','finalKey');
-      this.addHazard(1000,560,40,40); this.addHazard(1400,560,40,40);
+
+      this.addHazard(1000,560,40,40);
+      this.addHazard(1400,560,40,40);
+
       this.addCheckpoint(1100,540);
-      const boat = this.physics.add.staticSprite(1880,520,'boat').setScale(1.4);
-      this.physics.add.overlap(this.player, boat, ()=> this.winGame(), null, this);
+
+      const boat=this.physics.add.staticSprite(
+        1880,520,'boat'
+      ).setScale(1.4);
+
+      this.boat=boat;
+
+      this.physics.add.overlap(
+        this.player,
+        boat,
+        this.winGame,
+        null,
+        this
+      );
     }
   }
 
-  // spawn helpers
-  spawnItem(x,y,keyType,name){ const sprite = this.items.create(x,y, keyType).setScale(0.9).setBounce(0.2); sprite.keyType = keyType; sprite.name = name || Phaser.Math.RND.uuid(); return sprite; }
-  spawnTorch(x,y){ const t = this.torches.create(x,y,'torch').setBounce(0.2); t.name='torch'; return t; }
-  spawnEnemy(x,y,kind,opts){ const e = this.enemies.create(x,y,'enemy').setScale(1.0).setBounce(0.2); e.kind=kind; e.patrol=opts||{}; e.setCollideWorldBounds(true); if(kind==='patrol') e.setVelocityX(80); return e; }
-  addCheckpoint(x,y){ const c = this.checkpoints.create(x,y,'checkpoint').setScale(1.0); c.setOrigin(0.5,0.5); c.activeFlag=false; return c; }
-  addGate(x,y,name){ const g = this.gates.create(x,y,'gate').setScale(1.2); g.name=name; return g; }
-  addHazard(x,y,w=40,h=40){ const g = this.add.rectangle(x,y,w,h,0xff6b6b); this.physics.add.existing(g, true); this.hazards.add(g); return g; }
-  spawnSymbol(x,y,letter){ const s = this.symbols.create(x,y,'symbol').setScale(1.0); s.letter=letter; s.collected=false; return s; }
+  spawnItem(x,y,keyType,name){
+    const sprite=this.items.create(
+      x,y,keyType
+    ).setScale(0.9).setBounce(0.2);
 
-  collectTorch(player, torch){ torch.destroy(); player.hasTorch=true; beeper.play(1200,'sine',0.08,0.12); }
-  collectSymbol(player,sym){ if(sym.collected) return; sym.collected=true; sym.destroy(); player.symbolsFound.push(sym.letter); beeper.play(900,'triangle',0.12,0.12); if(this.level===4 && player.symbolsFound.length>=3) this.showPuzzlePrompt(); }
-  showPuzzlePrompt(){ const txt = this.add.text(this.cameras.main.worldView.x + 220, 120, 'Find the puzzle panel and press E to input the symbol sequence.', {fontSize:'16px', color:'#000'}).setScrollFactor(0); this.time.addEvent({delay:6000, callback: ()=>txt.destroy()}); }
+    sprite.keyType=keyType;
+    sprite.name=name||Phaser.Math.RND.uuid();
 
-  reachCheckpoint(player, cp){ player.lastCheckpoint = {x: cp.x, y: cp.y - 40}; beeper.chord([900,1200], 0.14); const p = this.add.circle(cp.x, cp.y-40, 6, 0xffff00).setScrollFactor(0); this.time.addEvent({delay:800,callback:()=>p.destroy()}); }
+    return sprite;
+  }
 
-  tryOpenGate(player, gate){
-    if(Phaser.Input.Keyboard.JustDown(this.keyE) || this.justPressed.interact){
-      if(this.gateRequiresKeys && player.keys >= this.gateRequiresKeys){ beeper.chord([700,900,1100]); gate.destroy(); this.levelComplete(); }
-      else if(this.gateRequiresTorch && player.hasTorch){ beeper.chord([700,900,1100]); gate.destroy(); this.levelComplete(); }
-      else if(this.gateRequiresPuzzle) this.openPuzzlePanel(gate);
-      else { gate.destroy(); this.levelComplete(); }
+  spawnTorch(x,y){
+    const t=this.torches.create(
+      x,y,'torch'
+    ).setBounce(0.2);
+
+    t.name='torch';
+    return t;
+  }
+
+  spawnEnemy(x,y,kind,opts){
+    const e=this.enemies.create(
+      x,y,'enemy'
+    ).setScale(1).setBounce(0.2);
+
+    e.kind=kind;
+    e.patrol=opts||{};
+    e.setCollideWorldBounds(true);
+
+    if(kind==='patrol'){
+      e.setVelocityX(80);
     }
+
+    return e;
+  }
+
+  addCheckpoint(x,y){
+    const c=this.checkpoints.create(
+      x,y,'checkpoint'
+    ).setScale(1);
+
+    c.setOrigin(0.5,0.5);
+    c.activeFlag=false;
+
+    return c;
+  }
+
+  addGate(x,y,name){
+    const g=this.gates.create(
+      x,y,'gate'
+    ).setScale(1.2);
+
+    g.name=name;
+    g.interactionRadius=90;
+
+    return g;
+  }
+
+  addHazard(x,y,w=40,h=40){
+    const g=this.add.rectangle(
+      x,y,w,h,0xff6b6b
+    );
+
+    this.physics.add.existing(g,true);
+    this.hazards.add(g);
+
+    return g;
+  }
+
+  spawnSymbol(x,y,letter){
+    const s=this.symbols.create(
+      x,y,'symbol'
+    ).setScale(1);
+
+    s.letter=letter;
+    s.collected=false;
+
+    return s;
+  }
+
+  collectTorch(player,torch){
+    if(!torch.active) return;
+
+    torch.destroy();
+    player.hasTorch=true;
+
+    beeper.play(1200,'sine',0.08,0.12);
+    this.updateCaveOverlay();
+    this.updateHUD();
+  }
+
+  collectSymbol(player,sym){
+    if(sym.collected) return;
+
+    sym.collected=true;
+    player.symbolsFound.push(sym.letter);
+    sym.destroy();
+
+    beeper.play(900,'triangle',0.12,0.12);
+
+    if(
+      this.level===4 &&
+      player.symbolsFound.length>=3
+    ){
+      this.showPuzzlePrompt();
+    }
+
+    this.updateHUD();
+  }
+
+  showPuzzlePrompt(){
+    if(this.puzzlePrompt){
+      this.puzzlePrompt.destroy();
+    }
+
+    this.puzzlePrompt=this.add.text(
+      220,120,
+      'All symbols collected! Go to the gate and press E.',
+      {
+        fontSize:'16px',
+        color:'#000',
+        backgroundColor:'#fff',
+        padding:8
+      }
+    ).setScrollFactor(0)
+     .setDepth(800);
+
+    this.time.delayedCall(6000,()=>{
+      if(this.puzzlePrompt){
+        this.puzzlePrompt.destroy();
+        this.puzzlePrompt=null;
+      }
+    });
+  }
+
+  reachCheckpoint(player,cp){
+    if(cp.activeFlag) return;
+
+    cp.activeFlag=true;
+    player.lastCheckpoint={
+      x:cp.x,
+      y:cp.y-40
+    };
+
+    beeper.chord([900,1200],0.14);
+
+    const p=this.add.circle(
+      cp.x,cp.y-40,6,0xffff00
+    ).setDepth(10);
+
+    this.time.delayedCall(800,()=>{
+      if(p) p.destroy();
+    });
+  }
+
+  canInteractWithGate(gate){
+    if(!gate || !gate.active) return false;
+
+    const distance=Phaser.Math.Distance.Between(
+      this.player.x,
+      this.player.y,
+      gate.x,
+      gate.y
+    );
+
+    return distance <= (gate.interactionRadius||90);
+  }
+
+  getNearbyGate(){
+    let nearest=null;
+    let best=Infinity;
+
+    this.gates.getChildren().forEach(gate=>{
+      if(!gate.active) return;
+
+      const d=Phaser.Math.Distance.Between(
+        this.player.x,
+        this.player.y,
+        gate.x,
+        gate.y
+      );
+
+      if(d<best && d<=(gate.interactionRadius||90)){
+        best=d;
+        nearest=gate;
+      }
+    });
+
+    return nearest;
+  }
+
+  tryInteract(){
+    const gate=this.getNearbyGate();
+
+    if(!gate) return;
+
+    if(
+      this.gateRequiresKeys &&
+      this.player.keys>=this.gateRequiresKeys
+    ){
+      beeper.chord([700,900,1100]);
+      gate.destroy();
+      this.levelComplete();
+      return;
+    }
+
+    if(
+      this.gateRequiresTorch &&
+      this.player.hasTorch
+    ){
+      beeper.chord([700,900,1100]);
+      gate.destroy();
+      this.levelComplete();
+      return;
+    }
+
+    if(this.gateRequiresPuzzle){
+      this.openPuzzlePanel(gate);
+      return;
+    }
+
+    // Gate without requirements
+    beeper.chord([700,900,1100]);
+    gate.destroy();
+    this.levelComplete();
   }
 
   openPuzzlePanel(gate){
-    const overlay = this.add.rectangle(this.cameras.main.worldView.x + 200, 120, 520, 160, 0xffffff).setOrigin(0).setScrollFactor(0).setStrokeStyle(3,0x000000);
-    const title = this.add.text(this.cameras.main.worldView.x + 230, 130, 'Enter symbol sequence',{fontSize:'18px', color:'#000'}).setScrollFactor(0);
-    const info = this.add.text(this.cameras.main.worldView.x + 230, 160, 'Click the letters in order. Order length: 3',{fontSize:'14px'}).setScrollFactor(0);
-    const buttons = []; const letters = ['A','B','C'];
-    letters.forEach((l,i)=>{ const bx = this.cameras.main.worldView.x + 260 + i*100; const bt = this.add.text(bx, 200, l, {fontSize:'28px', backgroundColor:'#ef476f', padding:10}).setInteractive().setScrollFactor(0); bt.on('pointerdown', ()=> { this.playerAttempt.push(l); beeper.play(700+i*80,'square',0.08,0.12); bt.setAlpha(0.6); if(this.playerAttempt.length >= this.puzzleSequence.length){ const isOk = this.playerAttempt.join(',') === this.puzzleSequence.join(','); if(isOk){ beeper.chord([1000,1300,1600]); gate.destroy(); overlay.destroy(); title.destroy(); info.destroy(); buttons.forEach(b=>b.destroy()); this.playerAttempt = []; this.levelComplete(); } else { beeper.play(200,'sawtooth',0.25,0.15); info.setText('Wrong sequence! Try again.'); this.playerAttempt = []; buttons.forEach(b=>b.setAlpha(1)); } } }); buttons.push(bt); });
-    this.time.addEvent({delay:15000, callback: ()=> { overlay.destroy(); title.destroy(); info.destroy(); buttons.forEach(b=>b.destroy()); }});
+    if(this.puzzleOpen) return;
+
+    this.puzzleOpen=true;
+    this.playerAttempt=[];
+
+    const overlay=this.add.rectangle(
+      0,0,
+      this.scale.width,
+      this.scale.height,
+      0xffffff,0.94
+    ).setOrigin(0)
+     .setScrollFactor(0)
+     .setDepth(900);
+
+    const title=this.add.text(
+      this.scale.width/2-150,
+      100,
+      'Enter Symbol Sequence',
+      {
+        fontSize:'28px',
+        color:'#000'
+      }
+    ).setScrollFactor(0).setDepth(901);
+
+    const info=this.add.text(
+      this.scale.width/2-210,
+      150,
+      'Enter the correct order: 3 symbols',
+      {
+        fontSize:'16px',
+        color:'#000'
+      }
+    ).setScrollFactor(0).setDepth(901);
+
+    const status=this.add.text(
+      this.scale.width/2-180,
+      200,
+      'Your sequence: —',
+      {
+        fontSize:'18px',
+        color:'#000'
+      }
+    ).setScrollFactor(0).setDepth(901);
+
+    const buttons=[];
+    const letters=['A','B','C'];
+
+    letters.forEach((letter,i)=>{
+      const bx=this.scale.width/2-140+i*110;
+
+      const bt=this.add.text(
+        bx,270,
+        letter,
+        {
+          fontSize:'30px',
+          color:'#fff',
+          backgroundColor:'#ef476f',
+          padding:12
+        }
+      ).setInteractive()
+       .setScrollFactor(0)
+       .setDepth(901);
+
+      bt.on('pointerdown',()=>{
+        if(this.playerAttempt.length>=3) return;
+
+        this.playerAttempt.push(letter);
+
+        status.setText(
+          'Your sequence: '+this.playerAttempt.join(' - ')
+        );
+
+        beeper.play(
+          700+i*80,
+          'square',
+          0.08,
+          0.12
+        );
+
+        if(this.playerAttempt.length===3){
+          const correct=
+            this.playerAttempt.join(',')===
+            this.puzzleSequence.join(',');
+
+          if(correct){
+            status.setText('Correct! Gate unlocked!');
+            status.setColor('#008000');
+            beeper.chord([1000,1300,1600]);
+
+            this.time.delayedCall(600,()=>{
+              gate.destroy();
+              cleanup();
+              this.levelComplete();
+            });
+          } else {
+            status.setText(
+              'Wrong sequence! Try again.'
+            );
+            status.setColor('#cc0000');
+
+            beeper.play(
+              200,'sawtooth',0.25,0.15
+            );
+
+            this.time.delayedCall(700,()=>{
+              this.playerAttempt=[];
+              status.setText(
+                'Your sequence: —'
+              );
+              status.setColor('#000');
+            });
+          }
+        }
+      });
+
+      buttons.push(bt);
+    });
+
+    const closeBtn=this.add.text(
+      this.scale.width/2-50,
+      360,
+      'Close',
+      {
+        fontSize:'20px',
+        color:'#fff',
+        backgroundColor:'#555',
+        padding:8
+      }
+    ).setInteractive()
+     .setScrollFactor(0)
+     .setDepth(901);
+
+    const cleanup=()=>{
+      this.puzzleOpen=false;
+
+      try{ overlay.destroy(); }catch(e){}
+      try{ title.destroy(); }catch(e){}
+      try{ info.destroy(); }catch(e){}
+      try{ status.destroy(); }catch(e){}
+      try{ closeBtn.destroy(); }catch(e){}
+
+      buttons.forEach(b=>{
+        try{ b.destroy(); }catch(e){}
+      });
+    };
+
+    closeBtn.on('pointerdown',()=>{
+      cleanup();
+    });
+
+    this.time.delayedCall(15000,()=>{
+      if(this.puzzleOpen) cleanup();
+    });
   }
 
   collectItem(player,item){
-    if(item.keyType === 'coin'){ player.coins += 1; beeper.play(1200,'sine',0.06,0.12); item.destroy(); }
-    else if(item.keyType === 'key'){ player.keys += 1; beeper.play(1600,'triangle',0.12,0.18); item.destroy(); }
+    if(!item.active) return;
+
+    if(item.keyType==='coin'){
+      player.coins+=1;
+      beeper.play(1200,'sine',0.06,0.12);
+      item.destroy();
+    }
+
+    else if(item.keyType==='key'){
+      player.keys+=1;
+
+      if(item.name==='finalKey'){
+        player.hasFinalKey=true;
+        beeper.chord([1200,1600]);
+      } else {
+        beeper.play(
+          1600,'triangle',0.12,0.18
+        );
+      }
+
+      item.destroy();
+    }
+
     this.updateHUD();
   }
 
-  enemyHitPlayer(player,enemy){ const now = this.time.now; if(!player.lastHitTime || now - player.lastHitTime > 600){ player.lastHitTime = now; this.playerTakeDamage(18); beeper.play(160,'sine',0.08,0.08); enemy.setTint(0xff0000); this.time.addEvent({delay:400, callback: ()=>enemy.clearTint()}); } }
+  enemyHitPlayer(player,enemy){
+    const now=this.time.now;
 
-  playerTakeDamage(amount){ this.player.health -= amount; if(this.player.health <= 0) this.playerDie(); this.updateHUD(); }
-  playerDie(){ beeper.play(120,'sine',0.18,0.15); this.player.health = Math.max(30, Math.floor(this.player.maxHealth * 0.5)); const cp = this.player.lastCheckpoint || {x:120,y:460}; this.player.setPosition(cp.x, cp.y); this.player.setVelocity(0,0); this.updateHUD(); }
+    if(
+      !player.lastHitTime ||
+      now-player.lastHitTime>600
+    ){
+      player.lastHitTime=now;
+      this.playerTakeDamage(18);
 
-  levelComplete(){ beeper.chord([600,900,1200]); const unlocked = JSON.parse(localStorage.getItem('escaped_levels') || '[1]'); if(!unlocked.includes(this.level+1) && this.level < 5){ unlocked.push(this.level+1); localStorage.setItem('escaped_levels', JSON.stringify(unlocked)); } if(this.level >= 5){ localStorage.setItem('escaped_levels', JSON.stringify([1])); this.scene.start('Victory', { level: this.level }); } else { const txt = this.add.text(this.cameras.main.midPoint.x-160, this.cameras.main.midPoint.y-40, 'Level Complete!', {fontSize:'40px', color:'#fff', backgroundColor:'#000'}).setScrollFactor(0); this.time.addEvent({delay:1200, callback: ()=> { this.scene.start('Level', { level: this.level + 1 }); }}); } }
+      beeper.play(
+        160,'sine',0.08,0.08
+      );
 
-  winGame(){ if(this.player.keys > 0){ beeper.chord([1200,1600,2000]); this.scene.start('Victory', { level: this.level }); } else { this.add.text(this.player.x - 60, this.player.y - 80, 'You need the Final Key!', {fontSize:'16px', color:'#fff', backgroundColor:'#000'}).setDepth(20).setScrollFactor(0); beeper.play(240,'sine',0.12,0.12); } }
+      enemy.setTint(0xff0000);
 
-  update(time, delta){
-    // Edge detection for touch buttons -> justPressed
-    Object.keys(this.inputFlags).forEach(k => { this.justPressed[k] = this.inputFlags[k] && !this.prevInputFlags[k]; });
+      this.time.delayedCall(400,()=>{
+        if(enemy && enemy.active) enemy.clearTint();
+      });
+    }
+  }
 
-    SETTINGS = loadSettings();
-    const sens = SETTINGS.sensitivity || 1.0;
-    const speed = this.baseSpeed * sens;
-    const jumpVel = this.baseJump * sens;
+  damagePlayer(amount){
+    const now=this.time.now;
 
-    // movement
-    const left = (this.cursors.left.isDown || this.keyA.isDown) || this.inputFlags.left;
-    const right = (this.cursors.right.isDown || this.keyD.isDown) || this.inputFlags.right;
-    if(left) this.player.setVelocityX(-speed); else if(right) this.player.setVelocityX(speed); else this.player.setVelocityX(0);
+    if(
+      !this.player.lastHazardHit ||
+      now-this.player.lastHazardHit>700
+    ){
+      this.player.lastHazardHit=now;
+      this.playerTakeDamage(amount);
+    }
+  }
 
-    // jump: keyboard JustDown OR touch justPressed.jump / justPressed.up
-    const keyboardJump = Phaser.Input.Keyboard.JustDown(this.keySpace) || Phaser.Input.Keyboard.JustDown(this.keyW) || Phaser.Input.Keyboard.JustDown(this.cursors.up);
-    const touchJump = this.justPressed.jump || this.justPressed.up;
-    if((keyboardJump || touchJump) && this.player.body.touching.down){ this.player.setVelocityY(-jumpVel); beeper.play(900,'sine',0.06,0.12); }
+  playerTakeDamage(amount){
+    this.player.health-=amount;
 
-    // fast drop
-    if((this.inputFlags.down || this.keyS.isDown || this.cursors.down.isDown) && !this.player.body.touching.down){ this.player.setVelocityY(this.player.body.velocity.y + 12); }
-
-    // interact: keyboard JustDown(E) or touch justPressed.interact -> handled by overlaps/tryOpenGate
-    if(Phaser.Input.Keyboard.JustDown(this.keyE) || this.justPressed.interact){ beeper.play(700,'sine',0.04,0.08); }
-
-    // update prevInputFlags for next frame
-    Object.keys(this.inputFlags).forEach(k => { this.prevInputFlags[k] = this.inputFlags[k]; });
-
-    // enemies patrol
-    this.enemies.getChildren().forEach(e=>{ if(e.kind === 'patrol'){ if(e.x <= e.patrol.left) e.setVelocityX(100); if(e.x >= e.patrol.right) e.setVelocityX(-100); } if(e.body.velocity.x < 0) e.setFlipX(true); else e.setFlipX(false); });
-
-    // cave darkness
-    if(this.level===2 && this.darkOverlay){
-      if(this.player.hasTorch){ if(this.darkOverlay) this.darkOverlay.clear(); }
-      else { this.darkOverlay.clear(); this.darkOverlay.fillStyle(0x000000,0.9); this.darkOverlay.fillRect(this.cameras.main.worldView.x, this.cameras.main.worldView.y, this.cameras.main.width, this.cameras.main.height); const px=this.player.x, py=this.player.y; this.darkOverlay.fillStyle(0x000000,0.0); this.darkOverlay.fillCircle(px,py,this.lightRadius); }
+    if(this.player.health<=0){
+      this.playerDie();
     }
 
-    // Update HUD
+    this.updateHUD();
+  }
+
+  playerDie(){
+    beeper.play(
+      120,'sine',0.18,0.15
+    );
+
+    this.player.health=Math.max(
+      30,
+      Math.floor(this.player.maxHealth*0.5)
+    );
+
+    const cp=this.player.lastCheckpoint||
+      {x:120,y:460};
+
+    this.player.setPosition(cp.x,cp.y);
+    this.player.setVelocity(0,0);
+
+    this.updateHUD();
+  }
+
+  levelComplete(){
+    if(this.levelCompleteLock) return;
+
+    this.levelCompleteLock=true;
+
+    beeper.chord([600,900,1200]);
+
+    let unlocked=[1];
+
+    try {
+      unlocked=JSON.parse(
+        localStorage.getItem('escaped_levels')||'[1]'
+      );
+    } catch(e){}
+
+    if(
+      !unlocked.includes(this.level+1) &&
+      this.level<5
+    ){
+      unlocked.push(this.level+1);
+      localStorage.setItem(
+        'escaped_levels',
+        JSON.stringify(unlocked)
+      );
+    }
+
+    if(this.level>=5){
+      localStorage.setItem(
+        'escaped_levels',
+        JSON.stringify([1,2,3,4,5])
+      );
+
+      this.scene.start(
+        'Victory',
+        {level:this.level}
+      );
+
+      return;
+    }
+
+    const txt=this.add.text(
+      this.scale.width/2-160,
+      this.scale.height/2-40,
+      'Level Complete!',
+      {
+        fontSize:'40px',
+        color:'#fff',
+        backgroundColor:'#000',
+        padding:8
+      }
+    ).setScrollFactor(0).setDepth(1000);
+
+    this.time.delayedCall(1200,()=>{
+      if(txt) txt.destroy();
+
+      this.scene.start(
+        'Level',
+        {level:this.level+1}
+      );
+    });
+  }
+
+  winGame(){
+    if(this.level!==5) return;
+
+    if(this.player.hasFinalKey){
+      beeper.chord([1200,1600,2000]);
+
+      this.scene.start(
+        'Victory',
+        {level:this.level}
+      );
+    } else {
+      if(this.finalKeyMessage) return;
+
+      this.finalKeyMessage=this.add.text(
+        this.scale.width/2-130,
+        this.scale.height-170,
+        'You need the Final Key!',
+        {
+          fontSize:'20px',
+          color:'#fff',
+          backgroundColor:'#000',
+          padding:8
+        }
+      ).setScrollFactor(0).setDepth(1000);
+
+      beeper.play(
+        240,'sine',0.12,0.12
+      );
+
+      this.time.delayedCall(1600,()=>{
+        if(this.finalKeyMessage){
+          this.finalKeyMessage.destroy();
+          this.finalKeyMessage=null;
+        }
+      });
+    }
+  }
+
+  update(time,delta){
+    // Touch edge detection
+    Object.keys(this.inputFlags).forEach(k=>{
+      this.justPressed[k]=
+        this.inputFlags[k] &&
+        !this.prevInputFlags[k];
+    });
+
+    SETTINGS=loadSettings();
+
+    const sens=SETTINGS.sensitivity||1;
+    const speed=this.baseSpeed*sens;
+    const jumpVel=this.baseJump*sens;
+
+    // Movement
+    const left=
+      this.cursors.left.isDown ||
+      this.keyA.isDown ||
+      this.inputFlags.left;
+
+    const right=
+      this.cursors.right.isDown ||
+      this.keyD.isDown ||
+      this.inputFlags.right;
+
+    if(left){
+      this.player.setVelocityX(-speed);
+    } else if(right){
+      this.player.setVelocityX(speed);
+    } else {
+      this.player.setVelocityX(0);
+    }
+
+    // Jump
+    const keyboardJump=
+      Phaser.Input.Keyboard.JustDown(this.keySpace) ||
+      Phaser.Input.Keyboard.JustDown(this.keyW) ||
+      Phaser.Input.Keyboard.JustDown(this.cursors.up);
+
+    const touchJump=
+      this.justPressed.jump ||
+      this.justPressed.up;
+
+    if(
+      (keyboardJump||touchJump) &&
+      this.player.body.touching.down
+    ){
+      this.player.setVelocityY(-jumpVel);
+      beeper.play(
+        900,'sine',0.06,0.12
+      );
+    }
+
+    // Fast drop
+    if(
+      (
+        this.inputFlags.down ||
+        this.keyS.isDown ||
+        this.cursors.down.isDown
+      ) &&
+      !this.player.body.touching.down
+    ){
+      this.player.setVelocityY(
+        this.player.body.velocity.y+12
+      );
+    }
+
+    // Interaction
+    const keyboardInteract=
+      Phaser.Input.Keyboard.JustDown(this.keyE);
+
+    const touchInteract=
+      this.justPressed.interact;
+
+    if(keyboardInteract||touchInteract){
+      beeper.play(
+        700,'sine',0.04,0.08
+      );
+
+      this.tryInteract();
+    }
+
+    // Nearby gate prompt
+    this.updateGatePrompt();
+
+    // Enemies
+    this.enemies.getChildren().forEach(e=>{
+      if(!e.active) return;
+
+      if(e.kind==='patrol'){
+        if(e.x<=e.patrol.left)
+          e.setVelocityX(100);
+
+        if(e.x>=e.patrol.right)
+          e.setVelocityX(-100);
+      }
+
+      if(e.body && e.body.velocity.x<0)
+        e.setFlipX(true);
+      else
+        e.setFlipX(false);
+    });
+
+    // Falling rocks cleanup
+    this.fallingRocks.getChildren().forEach(rock=>{
+      if(
+        rock.active &&
+        rock.y>this.physics.world.bounds.height+100
+      ){
+        rock.destroy();
+      }
+    });
+
+    // Cave visibility
+    this.updateCaveOverlay();
+
+    // HUD
     this.updateHUD();
 
-    // Update debug overlay content if visible
+    // Debug overlay
     if(this.debugVisible){
-      const kbJump = Phaser.Input.Keyboard.JustDown(this.keySpace) ? 'SPACE' : (Phaser.Input.Keyboard.JustDown(this.keyW) ? 'W' : (Phaser.Input.Keyboard.JustDown(this.cursors.up) ? 'UP' : ''));
-      const kbInteract = Phaser.Input.Keyboard.JustDown(this.keyE) ? 'E' : '';
-      const lines = [
-        'inputFlags: ' + JSON.stringify(this.inputFlags),
-        'justPressed: ' + JSON.stringify(this.justPressed),
-        'kbJumpJustDown: ' + (kbJump || 'no'),
-        'kbInteractJustDown: ' + (kbInteract || 'no'),
-        'showTouchControls: ' + this.showTouchControls + '   isTouchDevice: ' + this.isTouchDevice,
-        'settings: forceTouch=' + SETTINGS.forceTouch + ', leftHanded=' + SETTINGS.leftHanded + ', sensitivity=' + SETTINGS.sensitivity.toFixed(1) + ', sound=' + SETTINGS.soundOn + ', music=' + SETTINGS.musicOn,
-        'player pos: x=' + Math.round(this.player.x) + ' y=' + Math.round(this.player.y) + ' vx=' + Math.round(this.player.body.velocity.x) + ' vy=' + Math.round(this.player.body.velocity.y)
+      const kbJump=
+        Phaser.Input.Keyboard.JustDown(this.keySpace)
+          ? 'SPACE'
+          : (
+            Phaser.Input.Keyboard.JustDown(this.keyW)
+              ? 'W'
+              : (
+                Phaser.Input.Keyboard.JustDown(this.cursors.up)
+                  ? 'UP'
+                  : ''
+              )
+          );
+
+      const kbInteract=
+        Phaser.Input.Keyboard.JustDown(this.keyE)
+          ? 'E'
+          : '';
+
+      const lines=[
+        'inputFlags: '+JSON.stringify(this.inputFlags),
+        'justPressed: '+JSON.stringify(this.justPressed),
+        'kbJumpJustDown: '+(kbJump||'no'),
+        'kbInteractJustDown: '+(kbInteract||'no'),
+        'showTouchControls: '+this.showTouchControls+
+          '   isTouchDevice: '+this.isTouchDevice,
+        'settings: forceTouch='+SETTINGS.forceTouch+
+          ', leftHanded='+SETTINGS.leftHanded+
+          ', sensitivity='+SETTINGS.sensitivity.toFixed(1)+
+          ', sound='+SETTINGS.soundOn+
+          ', music='+SETTINGS.musicOn,
+        'player: x='+Math.round(this.player.x)+
+          ' y='+Math.round(this.player.y)+
+          ' vx='+Math.round(this.player.body.velocity.x)+
+          ' vy='+Math.round(this.player.body.velocity.y),
+        'keys='+this.player.keys+
+          ' finalKey='+this.player.hasFinalKey+
+          ' torch='+this.player.hasTorch,
+        'nearGate='+
+          (this.getNearbyGate() ? 'YES':'NO')
       ];
-      this.debugText.setText(lines.join('\n'));
+
+      this.debugText.setText(
+        lines.join('\n')
+      );
     }
 
-    if(this.player.y > this.physics.world.bounds.height + 200) this.playerDie();
+    // Fall protection
+    if(
+      this.player.y>
+      this.physics.world.bounds.height+200
+    ){
+      this.playerDie();
+    }
 
-    // Toggle debug via key O
-    if(Phaser.Input.Keyboard.JustDown(this.keyO)) this.toggleDebug();
+    // Toggle debug
+    if(
+      Phaser.Input.Keyboard.JustDown(this.keyO)
+    ){
+      this.toggleDebug();
+    }
+
+    // Update previous touch states
+    Object.keys(this.inputFlags).forEach(k=>{
+      this.prevInputFlags[k]=this.inputFlags[k];
+    });
+  }
+
+  updateGatePrompt(){
+    const gate=this.getNearbyGate();
+
+    if(gate){
+      if(!this.gatePrompt){
+        this.gatePrompt=this.add.text(
+          0,0,
+          'Press E to interact',
+          {
+            fontSize:'16px',
+            color:'#fff',
+            backgroundColor:'#000',
+            padding:6
+          }
+        ).setScrollFactor(0)
+         .setDepth(700);
+      }
+
+      this.gatePrompt.setPosition(
+        this.scale.width/2-90,
+        this.scale.height-80
+      );
+
+      this.gatePrompt.setVisible(!this.puzzleOpen);
+    } else if(this.gatePrompt){
+      this.gatePrompt.setVisible(false);
+    }
+  }
+
+  toggleDebug(){
+    this.debugVisible=!this.debugVisible;
+
+    this.debugText.setVisible(
+      this.debugVisible
+    );
+
+    this.debugBtnTxt.setText(
+      'Debug: '+(this.debugVisible?'ON':'OFF')
+    );
+
+    beeper.play(
+      this.debugVisible?1000:500,
+      'sine',0.06,0.08
+    );
   }
 
   updateHUD(){
-    const healthPct = Phaser.Math.Clamp(this.player.health/this.player.maxHealth,0,1);
-    if(this.healthBar) this.healthBar.width = 212 * healthPct;
-    if(this.coinsText) this.coinsText.setText('Coins: '+this.player.coins);
-    if(this.keysText) this.keysText.setText('Keys: '+this.player.keys);
-    if(this.symbolsText) this.symbolsText.setText('Symbols: '+this.player.symbolsFound.length);
-    if(this.level===2 && this.torchText) this.torchText.setText(this.player.hasTorch? 'Torch: ON' : 'Torch: OFF');
+    if(!this.player) return;
+
+    const healthPct=Phaser.Math.Clamp(
+      this.player.health/
+      this.player.maxHealth,
+      0,1
+    );
+
+    if(this.healthBar)
+      this.healthBar.width=212*healthPct;
+
+    if(this.coinsText)
+      this.coinsText.setText(
+        'Coins: '+this.player.coins
+      );
+
+    if(this.keysText)
+      this.keysText.setText(
+        'Keys: '+this.player.keys
+      );
+
+    if(this.symbolsText)
+      this.symbolsText.setText(
+        'Symbols: '+this.player.symbolsFound.length
+      );
+
+    if(this.torchText){
+      this.torchText.setText(
+        this.level===2
+          ? 'Torch: '+(this.player.hasTorch?'ON':'OFF')
+          : ''
+      );
+    }
+
+    if(this.finalKeyText){
+      this.finalKeyText.setText(
+        this.level===5
+          ? 'Final Key: '+(this.player.hasFinalKey?'YES':'NO')
+          : ''
+      );
+    }
   }
 }
 
-// Add scenes and start
-config.scene = [BootScene, Menu, SettingsScene, Instructions, LevelSelect, LevelScene, Victory];
-const game = new Phaser.Game(config);
+config.scene=[
+  BootScene,
+  Menu,
+  SettingsScene,
+  Instructions,
+  LevelSelect,
+  LevelScene,
+  Victory
+];
 
-// On load
-window.addEventListener('load', ()=> { SETTINGS = loadSettings(); if(!SETTINGS.musicOn) MUSIC.stop(); });
-window.addEventListener('orientationchange', ()=> { setTimeout(()=> { if(game && game.scale) game.scale.refresh(); }, 200); });
+const game=new Phaser.Game(config);
+
+window.addEventListener('load',()=>{
+  SETTINGS=loadSettings();
+
+  if(!SETTINGS.musicOn){
+    MUSIC.stop();
+  }
+});
+
+window.addEventListener('orientationchange',()=>{
+  setTimeout(()=>{
+    if(game && game.scale){
+      game.scale.refresh();
+    }
+  },200);
+});
 </script>
-
 </body>
 </html>
