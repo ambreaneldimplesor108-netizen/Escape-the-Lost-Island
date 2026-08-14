@@ -1,0 +1,1045 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Escape the Lost Island</title>
+  <style>
+    html,body { height:100%; margin:0; background:#7ec8ff; }
+    #game-container { width: 100%; height: 100vh; overflow:hidden; }
+    body { font-family: Arial, sans-serif; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.min.js"></script>
+</head>
+<body>
+  <div id="game-container"></div>
+
+<script>
+/*
+Escape the Lost Island
+Single-file Phaser 3 game
+Controls: WASD/Arrows = move, Space = jump, E = interact
+*/
+
+const config = {
+  type: Phaser.AUTO,
+  parent: 'game-container',
+  width: 960,
+  height: 640,
+  physics: {
+    default: 'arcade',
+    arcade: { gravity: { y: 900 }, debug: false }
+  },
+  scene: []
+};
+
+const LEVELS = [
+  { id:1, name:'Forest', width:2400, height:640 },
+  { id:2, name:'Cave', width:2000, height:640 },
+  { id:3, name:'River', width:2200, height:640 },
+  { id:4, name:'Ruins', width:2400, height:640 },
+  { id:5, name:'Escape', width:2000, height:640 }
+];
+
+// Simple sound helper using WebAudio for tiny SFX
+class Beeper {
+  constructor() {
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  play(freq=440, type='sine', duration=0.12, gain=0.2) {
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = type;
+    o.frequency.value = freq;
+    g.gain.value = gain;
+    o.connect(g); g.connect(this.ctx.destination);
+    o.start();
+    o.stop(this.ctx.currentTime + duration);
+  }
+  chord(freqs, duration=0.18) {
+    const nodes = freqs.map(f => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.value = f;
+      g.gain.value = 0.07;
+      o.connect(g); g.connect(this.ctx.destination);
+      return {o,g};
+    });
+    nodes.forEach(n => n.o.start());
+    setTimeout(()=> nodes.forEach(n=>n.o.stop()), duration*1000);
+  }
+}
+const beeper = new Beeper();
+
+class BootScene extends Phaser.Scene {
+  constructor(){ super('Boot'); }
+  preload(){
+    // create simple textures (player, key, coin, enemy, gate, checkpoint, torch, symbol, boat)
+    this.textures.generate('player', { data: ['  BBB  ',' BBBBB ','BBBBBBB','BB8BB8B','B888888',' 8BBBB8 ','  8 8  '], pixelWidth:4 });
+    this.textures.generate('key', { data:['  Y  ',' YYY ','YYYYY',' Y Y ','  Y  '], pixelWidth:6 });
+    this.textures.generate('coin', { data:['  O  ',' OOO ','OOOOO',' OOO ','  O  '], pixelWidth:6 });
+    this.textures.generate('enemy', { data:[' RRR ','R R R','RRRRR',' R R ','  R  '], pixelWidth:6 });
+    this.textures.generate('gate', { data:['GGGGG','G   G','G   G','G   G','GGGGG'], pixelWidth:8 });
+    this.textures.generate('checkpoint', { data:['  P  ',' PPP ','PPPPP',' PPP ','  P  '], pixelWidth:6 });
+    this.textures.generate('torch', { data:['  T  ',' TTT ','TTTTT','  Y  ','  Y  '], pixelWidth:6 });
+    this.textures.generate('symbol', { data:['  S  ',' S S ','SSSSS',' S S ','  S  '], pixelWidth:6 });
+    this.textures.generate('boat', { data:['  B   ',' BBB  ','BBBBB '], pixelWidth:12 });
+  }
+  create(){ this.scene.start('Menu'); }
+}
+
+class Menu extends Phaser.Scene {
+  constructor(){ super('Menu'); }
+  create(){
+    this.cameras.main.setBackgroundColor('#7ec8ff');
+    this.add.rectangle(480,80,760,120,0x124e35).setStrokeStyle(4,0x000000);
+    this.add.text(320,50,'Escape the Lost Island',{fontSize:'40px', color:'#fff'});
+    const play = this.add.text(420,180,'Play',{fontSize:'28px', backgroundColor:'#ffd166', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('Level', {level:1}));
+    const levelSelect = this.add.text(380,240,'Level Select',{fontSize:'28px', backgroundColor:'#ef476f', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('LevelSelect'));
+    const instr = this.add.text(380,300,'Instructions',{fontSize:'28px', backgroundColor:'#06d6a0', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('Instructions'));
+    this.add.text(200,520,'Controls: WASD/Arrows = Move, Space = Jump, E = Interact',{fontSize:'18px'});
+  }
+}
+
+class Instructions extends Phaser.Scene {
+  constructor(){ super('Instructions'); }
+  create(){
+    this.cameras.main.setBackgroundColor('#a8e6cf');
+    this.add.text(80,40,'Instructions',{fontSize:'34px', color:'#2d2d2d'});
+    const lines = [
+      'Objective: Complete 5 levels, collect items, overcome obstacles, and escape the island.',
+      '- Level 1 (Forest): Collect 3 keys to open the gate.',
+      '- Level 2 (Cave): Find torch to see, avoid falling rocks and enemies.',
+      '- Level 3 (River): Jump across floating platforms, collect coins.',
+      '- Level 4 (Ruins): Find 3 symbols and input the right sequence.',
+      '- Level 5 (Escape): Find Final Key and reach the boat to win.',
+      '',
+      'HUD: Top-left = Health Bar, Top-center = Keys / Symbols, Top-right = Coins',
+      'Checkpoint: Reach the flag; you will respawn there if you lose health.',
+      '',
+      'Good luck!'
+    ];
+    lines.forEach((l,i)=>this.add.text(40,100+i*28,l,{fontSize:'18px'}));
+    this.add.text(60,520,'Back',{fontSize:'24px', backgroundColor:'#ffd166', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('Menu'));
+  }
+}
+
+class LevelSelect extends Phaser.Scene {
+  constructor(){ super('LevelSelect'); }
+  create(){
+    this.cameras.main.setBackgroundColor('#cde');
+    this.add.text(360,30,'Level Select',{fontSize:'36px'});
+    const unlocked = JSON.parse(localStorage.getItem('escaped_levels')||'[1]'); // store unlocked levels as array
+    for(let i=1;i<=5;i++){
+      const x = 140 + (i-1)*150;
+      const y = 160;
+      const rect = this.add.rectangle(x,y,120,120, unlocked.includes(i)?0x8ac926:0x999999).setStrokeStyle(3,0x000000);
+      this.add.text(x-30,y-10,'Level '+i,{fontSize:'18px'});
+      const btn = this.add.text(x-20,y+20, unlocked.includes(i)?'Play':'Locked',{fontSize:'16px', backgroundColor:unlocked.includes(i)?'#06d6a0':'#d3d3d3', padding:6})
+        .setInteractive().on('pointerdown', ()=> {
+          if(unlocked.includes(i)) this.scene.start('Level', {level:i});
+        });
+    }
+    this.add.text(420,520,'Back',{fontSize:'24px', backgroundColor:'#ffd166', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('Menu'));
+  }
+}
+
+class Victory extends Phaser.Scene {
+  constructor(){ super('Victory'); }
+  init(data){ this.level = data.level || 5; }
+  create(){
+    this.cameras.main.setBackgroundColor('#0b6e4f');
+    this.add.text(320,160,'YOU ESCAPED!',{fontSize:'56px', color:'#fff'});
+    this.add.text(230,260,'You survived the Lost Island and finally made it home!',{fontSize:'22px', color:'#fff'});
+    this.add.text(360,360,'Play Again',{fontSize:'24px', backgroundColor:'#ffd166', padding:8})
+      .setInteractive().on('pointerdown', ()=> {
+        beeper.chord([800,1000,1300]);
+        this.scene.start('Level', { level:1 });
+      });
+    this.add.text(360,420,'Main Menu',{fontSize:'24px', backgroundColor:'#06d6a0', padding:8})
+      .setInteractive().on('pointerdown', ()=> {
+        beeper.play(880,'square',0.18,0.25);
+        this.scene.start('Menu');
+      });
+  }
+}
+
+// Level scene is parameterized by level number
+class LevelScene extends Phaser.Scene {
+  constructor(){ super('Level'); }
+  init(data){ this.level = data.level || 1; }
+  create(){
+    const levelCfg = LEVELS.find(l=>l.id===this.level);
+    this.cameras.main.setBackgroundColor('#a5e1a6');
+    // world bounds
+    this.physics.world.setBounds(0,0,levelCfg.width, levelCfg.height);
+    this.cameras.main.setBounds(0,0,levelCfg.width, levelCfg.height);
+
+    // groups
+    this.platforms = this.physics.add.staticGroup();
+    this.items = this.physics.add.group();
+    this.enemies = this.physics.add.group();
+    this.checkpoints = this.physics.add.staticGroup();
+    this.gates = this.physics.add.staticGroup();
+    this.symbols = this.physics.add.staticGroup();
+    this.hazards = this.physics.add.staticGroup();
+    this.torches = this.physics.add.group();
+
+    // helper draw function for platforms
+    const addPlatformRect = (x,y,w,h,color=0x654321) => {
+      const g = this.add.rectangle(x + w/2, y + h/2, w, h, color).setOrigin(0.5);
+      this.physics.add.existing(g, true);
+      this.platforms.add(g);
+      return g;
+    };
+
+    // basic ground
+    addPlatformRect(levelCfg.width/2, 600, levelCfg.width, 80, 0x4c8c2a);
+
+    // add level specific layout
+    this.createLevelContent(this.level, addPlatformRect);
+
+    // player
+    this.player = this.physics.add.sprite(120, 460, 'player').setScale(1.1);
+    this.player.setCollideWorldBounds(true).setBounce(0.05);
+    this.player.maxHealth = 100;
+    this.player.health = this.player.maxHealth;
+    this.player.coins = 0;
+    this.player.keys = 0;
+    this.player.symbolsFound = [];
+    this.player.hasTorch = false;
+    this.player.lastCheckpoint = {x:120,y:460};
+    this.player.setSize(26,48).setOffset(12,8);
+
+    // camera follow
+    this.cameras.main.startFollow(this.player, true, 0.08, 0.08);
+
+    // collisions
+    this.physics.add.collider(this.player, this.platforms);
+    this.physics.add.collider(this.enemies, this.platforms);
+    this.physics.add.collider(this.items, this.platforms);
+    this.physics.add.collider(this.torches, this.platforms);
+    // hazards
+    this.physics.add.collider(this.player, this.hazards, ()=> { this.playerTakeDamage(20); }, null, this);
+
+    // overlap handlers
+    this.physics.add.overlap(this.player, this.items, this.collectItem, null, this);
+    this.physics.add.overlap(this.player, this.enemies, this.enemyHitPlayer, null, this);
+    this.physics.add.overlap(this.player, this.checkpoints, this.reachCheckpoint, null, this);
+    this.physics.add.overlap(this.player, this.gates, this.tryOpenGate, null, this);
+    this.physics.add.overlap(this.player, this.torches, this.collectTorch, null, this);
+    this.physics.add.overlap(this.player, this.symbols, this.collectSymbol, null, this);
+
+    // HUD
+    this.createHUD();
+
+    // input
+    this.cursors = this.input.keyboard.createCursorKeys();
+    this.keyW = this.input.keyboard.addKey('W');
+    this.keyA = this.input.keyboard.addKey('A');
+    this.keyS = this.input.keyboard.addKey('S');
+    this.keyD = this.input.keyboard.addKey('D');
+    this.keyE = this.input.keyboard.addKey('E');
+    this.keySpace = this.input.keyboard.addKey('SPACE');
+
+    // death zone fallback
+    this.physics.world.on('worldbounds', (body)=> {
+      if(body.gameObject===this.player) this.playerDie();
+    });
+
+    // enable falling off bottom as death
+    this.player.setCollideWorldBounds(true);
+    this.player.body.onWorldBounds = true;
+
+    // darkness overlay if cave level
+    if(this.level === 2){
+      // fullscreen dark overlay
+      this.darkOverlay = this.add.graphics({ fillStyle: { color: 0x000000, alpha: 0.85 } });
+      this.darkOverlay.fillRect(0,0, levelCfg.width, levelCfg.height);
+      this.darkMask = this.make.graphics();
+      this.lightRadius = 140;
+      this.darkTexture = this.darkOverlay.createTexture('dark_overlay', levelCfg.width, levelCfg.height);
+      // we will redraw mask each frame
+    }
+
+    // finalize: sounds
+    beeper.play(720,'sine',0.06,0.08);
+    // store unlocked: ensure level 1 unlocked
+    if(!localStorage.getItem('escaped_levels')) localStorage.setItem('escaped_levels', JSON.stringify([1]));
+  }
+
+  createHUD(){
+    // health bar background
+    this.healthBg = this.add.rectangle(14,14, 220,28, 0x222222).setOrigin(0).setScrollFactor(0);
+    this.healthBar = this.add.rectangle(18,18, 212,20, 0xff3b3b).setOrigin(0).setScrollFactor(0);
+    this.healthText = this.add.text(18,18,'Health',{fontSize:'14px'}).setScrollFactor(0);
+    // coins and keys at top right
+    this.coinsText = this.add.text(this.scale.width - 140, 14, 'Coins: 0', {fontSize:'18px'}).setScrollFactor(0);
+    this.keysText = this.add.text(this.scale.width/2 - 60, 14, 'Keys: 0', {fontSize:'18px'}).setScrollFactor(0);
+    this.symbolsText = this.add.text(this.scale.width/2 + 20, 14, 'Symbols: 0', {fontSize:'18px'}).setScrollFactor(0);
+    this.levelText = this.add.text(18,44, 'Level '+this.level+' - '+LEVELS[this.level-1].name, {fontSize:'16px'}).setScrollFactor(0);
+    // Torch indicator for cave
+    this.torchText = this.add.text(this.scale.width - 260, 14, '', {fontSize:'18px'}).setScrollFactor(0);
+  }
+
+  updateHUD(){
+    const healthPct = Phaser.Math.Clamp(this.player.health/this.player.maxHealth,0,1);
+    this.healthBar.width = 212 * healthPct;
+    this.coinsText.setText('Coins: '+this.player.coins);
+    this.keysText.setText('Keys: '+this.player.keys);
+    this.symbolsText.setText('Symbols: '+this.player.symbolsFound.length);
+    if(this.level===2) this.torchText.setText(this.player.hasTorch? 'Torch: ON' : 'Torch: OFF');
+  }
+
+  createLevelContent(level, addPlatformRect){
+    // create content per level - simplified shapes and placements
+    if(level===1){
+      // forest: place platforms, keys, traps, gate
+      addPlatformRect(400,500,300,24);
+      addPlatformRect(800,420,200,24);
+      addPlatformRect(1200,480,220,24);
+      addPlatformRect(1600,420,300,24);
+      addPlatformRect(2000,520,300,24);
+
+      // keys as items
+      this.spawnItem(760,380,'key','key1');
+      this.spawnItem(1220,440,'key','key2');
+      this.spawnItem(1640,380,'key','key3');
+
+      // some traps/hazards
+      this.addHazard(520,580,40,40);
+      this.addHazard(1400,580,40,40);
+
+      // checkpoint halfway
+      this.addCheckpoint(1000,540);
+
+      // gate near end
+      this.addGate(2200,520,'forestGate');
+      this.gateRequiresKeys = 3;
+    }
+    if(level===2){
+      // cave: dark; falling rocks (periodic), simple patrolling enemies, torch to pick up, hidden exit
+      this.cameras.main.setBackgroundColor('#2b2b2b');
+      addPlatformRect(340,500,300,24,0x4f4f4f);
+      addPlatformRect(720,440,220,24,0x4f4f4f);
+      addPlatformRect(1080,520,260,24,0x4f4f4f);
+      addPlatformRect(1480,460,300,24,0x4f4f4f);
+      addPlatformRect(1840,520,240,24,0x4f4f4f);
+
+      // torch
+      this.spawnTorch(760,400);
+
+      // enemies
+      this.spawnEnemy(920,380, 'patrol', {left:800,right:1100});
+      this.spawnEnemy(1560,420, 'patrol', {left:1400,right:1720});
+
+      // falling rocks (simple sensors dropping)
+      this.time.addEvent({
+        delay: 1800,
+        loop: true,
+        callback: ()=> {
+          const x = Phaser.Math.Between(400,1800);
+          const rock = this.physics.add.sprite(x, -40, 'enemy').setScale(0.8);
+          rock.body.setAllowGravity(true);
+          rock.setVelocityY(200);
+          rock.setImmovable(true);
+          this.hazards.add(rock);
+          this.time.addEvent({delay:4000,callback:()=>rock.destroy()});
+        }
+      });
+
+      // checkpoint
+      this.addCheckpoint(1300,540);
+
+      // hidden exit: place gate off a platform, require torch to reveal (gate exists but covered)
+      this.addGate(1960,480,'caveGate');
+      this.gateRequiresTorch = true;
+    }
+    if(level===3){
+      // river: floating platforms
+      addPlatformRect(400,520,200,24,0x2b7a78);
+      addPlatformRect(640,420,160,24,0x2b7a78);
+      addPlatformRect(880,300,160,24,0x2b7a78);
+      addPlatformRect(1120,420,160,24,0x2b7a78);
+      addPlatformRect(1360,520,200,24,0x2b7a78);
+      addPlatformRect(1600,340,180,24,0x2b7a78);
+      addPlatformRect(1880,500,240,24,0x2b7a78);
+
+      // coins
+      for(let i=0;i<12;i++){
+        const x = 420 + i*140;
+        const y = Phaser.Math.Between(240,500);
+        this.spawnItem(x,y,'coin');
+      }
+
+      // hazards = water: make falling below certain y cause damage or death
+      // checkpoint
+      this.addCheckpoint(1000,540);
+
+      // gate at other side
+      this.addGate(2160,520,'riverGate');
+    }
+    if(level===4){
+      // ruins: find 3 symbols and solve puzzle
+      addPlatformRect(360,520,200,24,0x8b6c42);
+      addPlatformRect(640,460,220,24,0x8b6c42);
+      addPlatformRect(980,420,260,24,0x8b6c42);
+      addPlatformRect(1320,480,220,24,0x8b6c42);
+      addPlatformRect(1680,420,260,24,0x8b6c42);
+      addPlatformRect(2040,520,300,24,0x8b6c42);
+
+      // symbols
+      this.spawnSymbol(700,420,'A');
+      this.spawnSymbol(1160,380,'B');
+      this.spawnSymbol(1700,380,'C');
+
+      // puzzle panel near end: require correct sequence e.g. B,A,C
+      this.puzzleSequence = ['B','A','C'];
+      this.playerAttempt = [];
+
+      this.addCheckpoint(1200,540);
+
+      this.addGate(2200,520,'ruinsGate');
+      this.gateRequiresPuzzle = true;
+    }
+    if(level===5){
+      // escape: beach with final key and boat
+      addPlatformRect(400,520,300,24,0xf5d28a);
+      addPlatformRect(800,480,360,24,0xf5d28a);
+      addPlatformRect(1240,520,300,24,0xf5d28a);
+      addPlatformRect(1640,460,300,24,0xf5d28a);
+
+      // final key
+      this.spawnItem(880,440,'key','finalKey');
+
+      // final hazards
+      this.addHazard(1000,560,40,40);
+      this.addHazard(1400,560,40,40);
+
+      // checkpoint
+      this.addCheckpoint(1100,540);
+
+      // boat at very end - contact triggers win
+      const boat = this.physics.add.staticSprite(1880,520,'boat').setScale(1.4);
+      this.physics.add.overlap(this.player, boat, ()=> this.winGame(), null, this);
+    }
+  }
+
+  spawnItem(x,y,keyType,name){
+    const sprite = this.items.create(x,y, keyType).setScale(0.9).setBounce(0.2);
+    sprite.keyType = keyType;
+    sprite.name = name || Phaser.Math.RND.uuid();
+    return sprite;
+  }
+
+  spawnTorch(x,y){
+    const t = this.torches.create(x,y,'torch').setBounce(0.2);
+    t.name = 'torch';
+    return t;
+  }
+
+  spawnEnemy(x,y,kind,opts){
+    const e = this.enemies.create(x,y,'enemy').setScale(1.0).setBounce(0.2);
+    e.kind = kind;
+    e.patrol = opts || {};
+    e.setCollideWorldBounds(true);
+    if(kind==='patrol') e.setVelocityX(80);
+    return e;
+  }
+
+  addCheckpoint(x,y){
+    const c = this.checkpoints.create(x,y,'checkpoint').setScale(1.0);
+    c.setOrigin(0.5,0.5);
+    c.activeFlag = false;
+    return c;
+  }
+
+  addGate(x,y,name){
+    const g = this.gates.create(x,y,'gate').setScale(1.2);
+    g.name = name;
+    return g;
+  }
+
+  addHazard(x,y,w=40,h=40){
+    const g = this.add.rectangle(x,y,w,h,0xff6b6b);
+    this.physics.add.existing(g, true);
+    this.hazards.add(g);
+    return g;
+  }
+
+  spawnSymbol(x,y,letter){
+    const s = this.symbols.create(x,y,'symbol').setScale(1.0);
+    s.letter = letter;
+    s.collected = false;
+    return s;
+  }
+
+  collectTorch(player, torch){
+    torch.destroy();
+    player.hasTorch = true;
+    beeper.play(1200,'sine',0.08,0.12);
+  }
+
+  collectSymbol(player, sym){
+    if(sym.collected) return;
+    sym.collected = true;
+    sym.destroy();
+    player.symbolsFound.push(sym.letter);
+    beeper.play(900,'triangle',0.12,0.12);
+    // for level 4, if found all 3 show puzzle prompt
+    if(this.level===4 && player.symbolsFound.length>=3){
+      this.showPuzzlePrompt();
+    }
+  }
+
+  showPuzzlePrompt(){
+    // display UI asking player to press sequence by interacting with a panel (E)
+    const txt = this.add.text(this.cameras.main.worldView.x + 220, 120, 'Find the puzzle panel and press E to input the symbol sequence.', {fontSize:'16px', color:'#000'}).setScrollFactor(0);
+    this.time.addEvent({delay:6000, callback: ()=>txt.destroy()});
+  }
+
+  reachCheckpoint(player, cp){
+    // set checkpoint spawn and show nice effect
+    player.lastCheckpoint = {x: cp.x, y: cp.y - 40};
+    beeper.chord([900,1200], 0.14);
+    // small particle
+    const p = this.add.circle(cp.x, cp.y-40, 6, 0xffff00).setScrollFactor(0);
+    this.time.addEvent({delay:800,callback:()=>p.destroy()});
+  }
+
+  tryOpenGate(player, gate){
+    // Interaction requires pressing E. We allow overlap but only open on pressing E.
+    if(this.keyE.isDown || this.input.keyboard.checkDown(this.keyE, 200)){
+      // check requirements
+      if(this.gateRequiresKeys && player.keys >= this.gateRequiresKeys){
+        beeper.chord([700,900,1100]);
+        gate.destroy();
+        this.levelComplete();
+   <!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Escape the Lost Island</title>
+  <style>
+    html,body { height:100%; margin:0; background:#7ec8ff; }
+    #game-container { width: 100%; height: 100vh; overflow:hidden; }
+    body { font-family: Arial, sans-serif; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.min.js"></script>
+</head>
+<body>
+  <div id="game-container"></div>
+
+<script>
+/*
+Escape the Lost Island
+Single-file Phaser 3 game
+Controls: WASD/Arrows = move, Space = jump, E = interact
+*/
+
+const config = {
+  type: Phaser.AUTO,
+  parent: 'game-container',
+  width: 960,
+  height: 640,
+  physics: {
+    default: 'arcade',
+    arcade: { gravity: { y: 900 }, debug: false }
+  },
+  scene: []
+};
+
+const LEVELS = [
+  { id:1, name:'Forest', width:2400, height:640 },
+  { id:2, name:'Cave', width:2000, height:640 },
+  { id:3, name:'River', width:2200, height:640 },
+  { id:4, name:'Ruins', width:2400, height:640 },
+  { id:5, name:'Escape', width:2000, height:640 }
+];
+
+// Simple sound helper using WebAudio for tiny SFX
+class Beeper {
+  constructor() {
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  play(freq=440, type='sine', duration=0.12, gain=0.2) {
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = type;
+    o.frequency.value = freq;
+    g.gain.value = gain;
+    o.connect(g); g.connect(this.ctx.destination);
+    o.start();
+    o.stop(this.ctx.currentTime + duration);
+  }
+  chord(freqs, duration=0.18) {
+    const nodes = freqs.map(f => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.value = f;
+      g.gain.value = 0.07;
+      o.connect(g); g.connect(this.ctx.destination);
+      return {o,g};
+    });
+    nodes.forEach(n => n.o.start());
+    setTimeout(()=> nodes.forEach(n=>n.o.stop()), duration*1000);
+  }
+}
+const beeper = new Beeper();
+
+class BootScene extends Phaser.Scene {
+  constructor(){ super('Boot'); }
+  preload(){
+    // create simple textures (player, key, coin, enemy, gate, checkpoint, torch, symbol, boat)
+    this.textures.generate('player', { data: ['  BBB  ',' BBBBB ','BBBBBBB','BB8BB8B','B888888',' 8BBBB8 ','  8 8  '], pixelWidth:4 });
+    this.textures.generate('key', { data:['  Y  ',' YYY ','YYYYY',' Y Y ','  Y  '], pixelWidth:6 });
+    this.textures.generate('coin', { data:['  O  ',' OOO ','OOOOO',' OOO ','  O  '], pixelWidth:6 });
+    this.textures.generate('enemy', { data:[' RRR ','R R R','RRRRR',' R R ','  R  '], pixelWidth:6 });
+    this.textures.generate('gate', { data:['GGGGG','G   G','G   G','G   G','GGGGG'], pixelWidth:8 });
+    this.textures.generate('checkpoint', { data:['  P  ',' PPP ','PPPPP',' PPP ','  P  '], pixelWidth:6 });
+    this.textures.generate('torch', { data:['  T  ',' TTT ','TTTTT','  Y  ','  Y  '], pixelWidth:6 });
+    this.textures.generate('symbol', { data:['  S  ',' S S ','SSSSS',' S S ','  S  '], pixelWidth:6 });
+    this.textures.generate('boat', { data:['  B   ',' BBB  ','BBBBB '], pixelWidth:12 });
+  }
+  create(){ this.scene.start('Menu'); }
+}
+
+class Menu extends Phaser.Scene {
+  constructor(){ super('Menu'); }
+  create(){
+    this.cameras.main.setBackgroundColor('#7ec8ff');
+    this.add.rectangle(480,80,760,120,0x124e35).setStrokeStyle(4,0x000000);
+    this.add.text(320,50,'Escape the Lost Island',{fontSize:'40px', color:'#fff'});
+    const play = this.add.text(420,180,'Play',{fontSize:'28px', backgroundColor:'#ffd166', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('Level', {level:1}));
+    const levelSelect = this.add.text(380,240,'Level Select',{fontSize:'28px', backgroundColor:'#ef476f', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('LevelSelect'));
+    const instr = this.add.text(380,300,'Instructions',{fontSize:'28px', backgroundColor:'#06d6a0', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('Instructions'));
+    this.add.text(200,520,'Controls: WASD/Arrows = Move, Space = Jump, E = Interact',{fontSize:'18px'});
+  }
+}
+
+class Instructions extends Phaser.Scene {
+  constructor(){ super('Instructions'); }
+  create(){
+    this.cameras.main.setBackgroundColor('#a8e6cf');
+    this.add.text(80,40,'Instructions',{fontSize:'34px', color:'#2d2d2d'});
+    const lines = [
+      'Objective: Complete 5 levels, collect items, overcome obstacles, and escape the island.',
+      '- Level 1 (Forest): Collect 3 keys to open the gate.',
+      '- Level 2 (Cave): Find torch to see, avoid falling rocks and enemies.',
+      '- Level 3 (River): Jump across floating platforms, collect coins.',
+      '- Level 4 (Ruins): Find 3 symbols and input the right sequence.',
+      '- Level 5 (Escape): Find Final Key and reach the boat to win.',
+      '',
+      'HUD: Top-left = Health Bar, Top-center = Keys / Symbols, Top-right = Coins',
+      'Checkpoint: Reach the flag; you will respawn there if you lose health.',
+      '',
+      'Good luck!'
+    ];
+    lines.forEach((l,i)=>this.add.text(40,100+i*28,l,{fontSize:'18px'}));
+    this.add.text(60,520,'Back',{fontSize:'24px', backgroundColor:'#ffd166', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('Menu'));
+  }
+}
+
+class LevelSelect extends Phaser.Scene {
+  constructor(){ super('LevelSelect'); }
+  create(){
+    this.cameras.main.setBackgroundColor('#cde');
+    this.add.text(360,30,'Level Select',{fontSize:'36px'});
+    const unlocked = JSON.parse(localStorage.getItem('escaped_levels')||'[1]'); // store unlocked levels as array
+    for(let i=1;i<=5;i++){
+      const x = 140 + (i-1)*150;
+      const y = 160;
+      const rect = this.add.rectangle(x,y,120,120, unlocked.includes(i)?0x8ac926:0x999999).setStrokeStyle(3,0x000000);
+      this.add.text(x-30,y-10,'Level '+i,{fontSize:'18px'});
+      const btn = this.add.text(x-20,y+20, unlocked.includes(i)?'Play':'Locked',{fontSize:'16px', backgroundColor:unlocked.includes(i)?'#06d6a0':'#d3d3d3', padding:6})
+        .setInteractive().on('pointerdown', ()=> {
+          if(unlocked.includes(i)) this.scene.start('Level', {level:i});
+        });
+    }
+    this.add.text(420,520,'Back',{fontSize:'24px', backgroundColor:'#ffd166', padding:8})
+      .setInteractive().on('pointerdown', ()=> this.scene.start('Menu'));
+  }
+}
+
+class Victory extends Phaser.Scene {
+  constructor(){ super('Victory'); }
+  init(data){ this.level = data.level || 5; }
+  create(){
+    this.cameras.main.setBackgroundColor('#0b6e4f');
+    this.add.text(320,160,'YOU ESCAPED!',{fontSize:'56px', color:'#fff'});
+    this.add.text(230,260,'You survived the Lost Island and finally made it home!',{fontSize:'22px', color:'#fff'});
+    this.add.text(360,360,'Play Again',{fontSize:'24px', backgroundColor:'#ffd166', padding:8})
+      .setInteractive().on('pointerdown', ()=> {
+        beeper.chord([800,1000,1300]);
+        this.scene.start('Level', { level:1 });
+      });
+    this.add.text(360,420,'Main Menu',{fontSize:'24px', backgroundColor:'#06d6a0', padding:8})
+      .setInteractive().on('pointerdown', ()=> {
+        beeper.play(880,'square',0.18,0.25);
+        this.scene.start('Menu');
+      });
+  }
+}
+
+// Level scene is parameterized by level number
+class LevelScene extends Phaser.Scene {
+  constructor(){ super('Level'); }
+  init(data){ this.level = data.level || 1; }
+  create(){
+    const levelCfg = LEVELS.find(l=>l.id===this.level);
+    this.cameras.main.setBackgroundColor('#a5e1a6');
+    // world bounds
+    this.physics.world.setBounds(0,0,levelCfg.width, levelCfg.height);
+    this.cameras.main.setBounds(0,0,levelCfg.width, levelCfg.height);
+
+    // groups
+    this.platforms = this.physics.add.staticGroup();
+    this.items = this.physics.add.group();
+    this.enemies = this.physics.add.group();
+    this.checkpoints = this.physics.add.staticGroup();
+    this.gates = this.physics.add.staticGroup();
+    this.symbols = this.physics.add.staticGroup();
+    this.hazards = this.physics.add.staticGroup();
+    this.torches = this.physics.add.group();
+
+    // helper draw function for platforms
+    const addPlatformRect = (x,y,w,h,color=0x654321) => {
+      const g = this.add.rectangle(x + w/2, y + h/2, w, h, color).setOrigin(0.5);
+      this.physics.add.existing(g, true);
+      this.platforms.add(g);
+      return g;
+    };
+
+    // basic ground
+    addPlatformRect(levelCfg.width/2, 600, levelCfg.width, 80, 0x4c8c2a);
+
+    // add level specific layout
+    this.createLevelContent(this.level, addPlatformRect);
+
+    // player
+    this.player = this.physics.add.sprite(120, 460, 'player').setScale(1.1);
+    this.player.setCollideWorldBounds(true).setBounce(0.05);
+    this.player.maxHealth = 100;
+    this.player.health = this.player.maxHealth;
+    this.player.coins = 0;
+    this.player.keys = 0;
+    this.player.symbolsFound = [];
+    this.player.hasTorch = false;
+    this.player.lastCheckpoint = {x:120,y:460};
+    this.player.setSize(26,48).setOffset(12,8);
+
+    // camera follow
+    this.cameras.main.startFollow(this.player, true, 0.08, 0.08);
+
+    // collisions
+    this.physics.add.collider(this.player, this.platforms);
+    this.physics.add.collider(this.enemies, this.platforms);
+    this.physics.add.collider(this.items, this.platforms);
+    this.physics.add.collider(this.torches, this.platforms);
+    // hazards
+    this.physics.add.collider(this.player, this.hazards, ()=> { this.playerTakeDamage(20); }, null, this);
+
+    // overlap handlers
+    this.physics.add.overlap(this.player, this.items, this.collectItem, null, this);
+    this.physics.add.overlap(this.player, this.enemies, this.enemyHitPlayer, null, this);
+    this.physics.add.overlap(this.player, this.checkpoints, this.reachCheckpoint, null, this);
+    this.physics.add.overlap(this.player, this.gates, this.tryOpenGate, null, this);
+    this.physics.add.overlap(this.player, this.torches, this.collectTorch, null, this);
+    this.physics.add.overlap(this.player, this.symbols, this.collectSymbol, null, this);
+
+    // HUD
+    this.createHUD();
+
+    // input
+    this.cursors = this.input.keyboard.createCursorKeys();
+    this.keyW = this.input.keyboard.addKey('W');
+    this.keyA = this.input.keyboard.addKey('A');
+    this.keyS = this.input.keyboard.addKey('S');
+    this.keyD = this.input.keyboard.addKey('D');
+    this.keyE = this.input.keyboard.addKey('E');
+    this.keySpace = this.input.keyboard.addKey('SPACE');
+
+    // death zone fallback
+    this.physics.world.on('worldbounds', (body)=> {
+      if(body.gameObject===this.player) this.playerDie();
+    });
+
+    // enable falling off bottom as death
+    this.player.setCollideWorldBounds(true);
+    this.player.body.onWorldBounds = true;
+
+    // darkness overlay if cave level
+    if(this.level === 2){
+      // fullscreen dark overlay
+      this.darkOverlay = this.add.graphics({ fillStyle: { color: 0x000000, alpha: 0.85 } });
+      this.darkOverlay.fillRect(0,0, levelCfg.width, levelCfg.height);
+      this.darkMask = this.make.graphics();
+      this.lightRadius = 140;
+      this.darkTexture = this.darkOverlay.createTexture('dark_overlay', levelCfg.width, levelCfg.height);
+      // we will redraw mask each frame
+    }
+
+    // finalize: sounds
+    beeper.play(720,'sine',0.06,0.08);
+    // store unlocked: ensure level 1 unlocked
+    if(!localStorage.getItem('escaped_levels')) localStorage.setItem('escaped_levels', JSON.stringify([1]));
+  }
+
+  createHUD(){
+    // health bar background
+    this.healthBg = this.add.rectangle(14,14, 220,28, 0x222222).setOrigin(0).setScrollFactor(0);
+    this.healthBar = this.add.rectangle(18,18, 212,20, 0xff3b3b).setOrigin(0).setScrollFactor(0);
+    this.healthText = this.add.text(18,18,'Health',{fontSize:'14px'}).setScrollFactor(0);
+    // coins and keys at top right
+    this.coinsText = this.add.text(this.scale.width - 140, 14, 'Coins: 0', {fontSize:'18px'}).setScrollFactor(0);
+    this.keysText = this.add.text(this.scale.width/2 - 60, 14, 'Keys: 0', {fontSize:'18px'}).setScrollFactor(0);
+    this.symbolsText = this.add.text(this.scale.width/2 + 20, 14, 'Symbols: 0', {fontSize:'18px'}).setScrollFactor(0);
+    this.levelText = this.add.text(18,44, 'Level '+this.level+' - '+LEVELS[this.level-1].name, {fontSize:'16px'}).setScrollFactor(0);
+    // Torch indicator for cave
+    this.torchText = this.add.text(this.scale.width - 260, 14, '', {fontSize:'18px'}).setScrollFactor(0);
+  }
+
+  updateHUD(){
+    const healthPct = Phaser.Math.Clamp(this.player.health/this.player.maxHealth,0,1);
+    this.healthBar.width = 212 * healthPct;
+    this.coinsText.setText('Coins: '+this.player.coins);
+    this.keysText.setText('Keys: '+this.player.keys);
+    this.symbolsText.setText('Symbols: '+this.player.symbolsFound.length);
+    if(this.level===2) this.torchText.setText(this.player.hasTorch? 'Torch: ON' : 'Torch: OFF');
+  }
+
+  createLevelContent(level, addPlatformRect){
+    // create content per level - simplified shapes and placements
+    if(level===1){
+      // forest: place platforms, keys, traps, gate
+      addPlatformRect(400,500,300,24);
+      addPlatformRect(800,420,200,24);
+      addPlatformRect(1200,480,220,24);
+      addPlatformRect(1600,420,300,24);
+      addPlatformRect(2000,520,300,24);
+
+      // keys as items
+      this.spawnItem(760,380,'key','key1');
+      this.spawnItem(1220,440,'key','key2');
+      this.spawnItem(1640,380,'key','key3');
+
+      // some traps/hazards
+      this.addHazard(520,580,40,40);
+      this.addHazard(1400,580,40,40);
+
+      // checkpoint halfway
+      this.addCheckpoint(1000,540);
+
+      // gate near end
+      this.addGate(2200,520,'forestGate');
+      this.gateRequiresKeys = 3;
+    }
+    if(level===2){
+      // cave: dark; falling rocks (periodic), simple patrolling enemies, torch to pick up, hidden exit
+      this.cameras.main.setBackgroundColor('#2b2b2b');
+      addPlatformRect(340,500,300,24,0x4f4f4f);
+      addPlatformRect(720,440,220,24,0x4f4f4f);
+      addPlatformRect(1080,520,260,24,0x4f4f4f);
+      addPlatformRect(1480,460,300,24,0x4f4f4f);
+      addPlatformRect(1840,520,240,24,0x4f4f4f);
+
+      // torch
+      this.spawnTorch(760,400);
+
+      // enemies
+      this.spawnEnemy(920,380, 'patrol', {left:800,right:1100});
+      this.spawnEnemy(1560,420, 'patrol', {left:1400,right:1720});
+
+      // falling rocks (simple sensors dropping)
+      this.time.addEvent({
+        delay: 1800,
+        loop: true,
+        callback: ()=> {
+          const x = Phaser.Math.Between(400,1800);
+          const rock = this.physics.add.sprite(x, -40, 'enemy').setScale(0.8);
+          rock.body.setAllowGravity(true);
+          rock.setVelocityY(200);
+          rock.setImmovable(true);
+          this.hazards.add(rock);
+          this.time.addEvent({delay:4000,callback:()=>rock.destroy()});
+        }
+      });
+
+      // checkpoint
+      this.addCheckpoint(1300,540);
+
+      // hidden exit: place gate off a platform, require torch to reveal (gate exists but covered)
+      this.addGate(1960,480,'caveGate');
+      this.gateRequiresTorch = true;
+    }
+    if(level===3){
+      // river: floating platforms
+      addPlatformRect(400,520,200,24,0x2b7a78);
+      addPlatformRect(640,420,160,24,0x2b7a78);
+      addPlatformRect(880,300,160,24,0x2b7a78);
+      addPlatformRect(1120,420,160,24,0x2b7a78);
+      addPlatformRect(1360,520,200,24,0x2b7a78);
+      addPlatformRect(1600,340,180,24,0x2b7a78);
+      addPlatformRect(1880,500,240,24,0x2b7a78);
+
+      // coins
+      for(let i=0;i<12;i++){
+        const x = 420 + i*140;
+        const y = Phaser.Math.Between(240,500);
+        this.spawnItem(x,y,'coin');
+      }
+
+      // hazards = water: make falling below certain y cause damage or death
+      // checkpoint
+      this.addCheckpoint(1000,540);
+
+      // gate at other side
+      this.addGate(2160,520,'riverGate');
+    }
+    if(level===4){
+      // ruins: find 3 symbols and solve puzzle
+      addPlatformRect(360,520,200,24,0x8b6c42);
+      addPlatformRect(640,460,220,24,0x8b6c42);
+      addPlatformRect(980,420,260,24,0x8b6c42);
+      addPlatformRect(1320,480,220,24,0x8b6c42);
+      addPlatformRect(1680,420,260,24,0x8b6c42);
+      addPlatformRect(2040,520,300,24,0x8b6c42);
+
+      // symbols
+      this.spawnSymbol(700,420,'A');
+      this.spawnSymbol(1160,380,'B');
+      this.spawnSymbol(1700,380,'C');
+
+      // puzzle panel near end: require correct sequence e.g. B,A,C
+      this.puzzleSequence = ['B','A','C'];
+      this.playerAttempt = [];
+
+      this.addCheckpoint(1200,540);
+
+      this.addGate(2200,520,'ruinsGate');
+      this.gateRequiresPuzzle = true;
+    }
+    if(level===5){
+      // escape: beach with final key and boat
+      addPlatformRect(400,520,300,24,0xf5d28a);
+      addPlatformRect(800,480,360,24,0xf5d28a);
+      addPlatformRect(1240,520,300,24,0xf5d28a);
+      addPlatformRect(1640,460,300,24,0xf5d28a);
+
+      // final key
+      this.spawnItem(880,440,'key','finalKey');
+
+      // final hazards
+      this.addHazard(1000,560,40,40);
+      this.addHazard(1400,560,40,40);
+
+      // checkpoint
+      this.addCheckpoint(1100,540);
+
+      // boat at very end - contact triggers win
+      const boat = this.physics.add.staticSprite(1880,520,'boat').setScale(1.4);
+      this.physics.add.overlap(this.player, boat, ()=> this.winGame(), null, this);
+    }
+  }
+
+  spawnItem(x,y,keyType,name){
+    const sprite = this.items.create(x,y, keyType).setScale(0.9).setBounce(0.2);
+    sprite.keyType = keyType;
+    sprite.name = name || Phaser.Math.RND.uuid();
+    return sprite;
+  }
+
+  spawnTorch(x,y){
+    const t = this.torches.create(x,y,'torch').setBounce(0.2);
+    t.name = 'torch';
+    return t;
+  }
+
+  spawnEnemy(x,y,kind,opts){
+    const e = this.enemies.create(x,y,'enemy').setScale(1.0).setBounce(0.2);
+    e.kind = kind;
+    e.patrol = opts || {};
+    e.setCollideWorldBounds(true);
+    if(kind==='patrol') e.setVelocityX(80);
+    return e;
+  }
+
+  addCheckpoint(x,y){
+    const c = this.checkpoints.create(x,y,'checkpoint').setScale(1.0);
+    c.setOrigin(0.5,0.5);
+    c.activeFlag = false;
+    return c;
+  }
+
+  addGate(x,y,name){
+    const g = this.gates.create(x,y,'gate').setScale(1.2);
+    g.name = name;
+    return g;
+  }
+
+  addHazard(x,y,w=40,h=40){
+    const g = this.add.rectangle(x,y,w,h,0xff6b6b);
+    this.physics.add.existing(g, true);
+    this.hazards.add(g);
+    return g;
+  }
+
+  spawnSymbol(x,y,letter){
+    const s = this.symbols.create(x,y,'symbol').setScale(1.0);
+    s.letter = letter;
+    s.collected = false;
+    return s;
+  }
+
+  collectTorch(player, torch){
+    torch.destroy();
+    player.hasTorch = true;
+    beeper.play(1200,'sine',0.08,0.12);
+  }
+
+  collectSymbol(player, sym){
+    if(sym.collected) return;
+    sym.collected = true;
+    sym.destroy();
+    player.symbolsFound.push(sym.letter);
+    beeper.play(900,'triangle',0.12,0.12);
+    // for level 4, if found all 3 show puzzle prompt
+    if(this.level===4 && player.symbolsFound.length>=3){
+      this.showPuzzlePrompt();
+    }
+  }
+
+  showPuzzlePrompt(){
+    // display UI asking player to press sequence by interacting with a panel (E)
+    const txt = this.add.text(this.cameras.main.worldView.x + 220, 120, 'Find the puzzle panel and press E to input the symbol sequence.', {fontSize:'16px', color:'#000'}).setScrollFactor(0);
+    this.time.addEvent({delay:6000, callback: ()=>txt.destroy()});
+  }
+
+  reachCheckpoint(player, cp){
+    // set checkpoint spawn and show nice effect
+    player.lastCheckpoint = {x: cp.x, y: cp.y - 40};
+    beeper.chord([900,1200], 0.14);
+    // small particle
+    const p = this.add.circle(cp.x, cp.y-40, 6, 0xffff00).setScrollFactor(0);
+    this.time.addEvent({delay:800,callback:()=>p.destroy()});
+  }
+
+  tryOpenGate(player, gate){
+    // Interaction requires pressing E. We allow overlap but only open on pressing E.
+    if(this.keyE.isDown || this.input.keyboard.checkDown(this.keyE, 200)){
+      // check requirements
+      if(this.gateRequiresKeys && player.keys >= this.gateRequiresKeys){
+        beeper.chord([700,900,1100]);
+        gate.destroy();
+        this.levelComplete();
+  
